@@ -1,0 +1,8 @@
+name: gh-pr
+description: GitHub pull-request plumbing for skills' scripts - paged gh api reads, check runs and statuses, review threads (GraphQL or the cloud-session route). No skills of its own.
+exports: {}
+parts: {}
+params: {}
+dependencies: {}
+peers: []
+capabilities: [github.pr.read, github.pr.write]

@@ -1,0 +1,365 @@
+#!/usr/bin/env node
+// The PR review loop's GitHub half. Every read and write the start-review and
+// review-round skills make on a PR goes through here, so the skills never
+// hand-roll API calls and the loop's state stays in the PR's markers (see
+// lib.mjs). Pure logic and its tests: lib.mjs, test/pr-review.test.mjs.
+//
+// In a consumer repo this file lives at
+// skill-solidly/packages/<checkout>/review-loop/scripts/pr-review.mjs; run it from the
+// consumer's root. Its settings (round_cap, reviewers, …) are the consumer's
+// bindings in skill-solidly/resolved.json, read by config.mjs, with the
+// defaults from skill-solidly.yml when there are none.
+//
+// Usage (all commands print JSON on stdout):
+//   pr-review.mjs config                                the effective bindings (no --pr)
+//   pr-review.mjs state    --pr N                       where the loop stands
+//   pr-review.mjs trigger  --pr N [--round R] [--reviewers a,b] [--no-head-check] [--override]
+//                          posts one trigger per reviewer in the `reviewers` binding
+//                          (--reviewers: a subset of it); --round re-triggers the open round; --override (past the cap,
+//                          after a stop summary) only when the developer asked for it
+//   pr-review.mjs status   --pr N [--round R]           each reviewer's state
+//   pr-review.mjs wait     --pr N [--round R] [--interval S]
+//   pr-review.mjs collect  --pr N [--round R] [--all]     open (or all) threads + review bodies
+//   pr-review.mjs reply    --pr N --to COMMENT_ID (--body T | --body-file F)
+//   pr-review.mjs resolve  --pr N --comment COMMENT_ID
+//   pr-review.mjs summary  --pr N --round R --state S (--body T | --body-file F)
+//   pr-review.mjs result   --pr N --round R --reviewer claude [--since ISO] [--trigger ID]
+//                          its latest result for the round posted after --since: the one naming
+//                          --trigger, or, without it, one from a run started by hand with no trigger
+//
+// The Claude reviewer in CI (the skill bound to `claude_reviewer`) may run
+// only these, and has no other GitHub access:
+//   pr-review.mjs info           --pr N                 title, body, base, head, merge state, the
+//                                                      head's CI (failing, pending), and Claude's
+//                                                      earlier reviews (round, status, commitId)
+//   pr-review.mjs state | collect                       as above
+//   pr-review.mjs claude-review  --pr N --round R [--trigger ID] [--json T]   post its review (JSON
+//                                                      on stdin without --json); checked by checkClaudeReview
+//   pr-review.mjs claude-reply   --pr N --to ROOT_ID --body T   follow up in its own thread
+//
+// Repository: --repo owner/name, else $GH_REPO, else the `origin` remote.
+// Review threads: GitHub GraphQL, or the REST routes under pulls/{n}/ccr/ in a
+// Claude Code cloud session, where GraphQL is refused. Detected per call;
+// force one with GH_PR_THREADS_API=graphql|ccr (the gh-pr package).
+//
+// Every comment this posts carries the Claude Code footer (lib.ensureFooter):
+// the filing agent posts under the developer's account, and the footer says an
+// agent wrote it.
+
+import { execFileSync } from "node:child_process";
+import { checkRunsFor, getAll, getJson, gh, repoSlug as ghRepoSlug, sendJson, statusesFor } from "../../gh-pr/lib/gh.mjs";
+import { listThreads, resolveThread, threadsApi } from "../../gh-pr/lib/threads.mjs";
+import { readFileSync } from "node:fs";
+import { loadConfig } from "./config.mjs";
+import {
+  assertClaudeThread,
+  buildThreads,
+  checkClaudeReview,
+  claudeFollowUpBody,
+  ciSummary,
+  claudeReviews,
+  ensureFooter,
+  loopState,
+  parseRound,
+  reviewBodies,
+  reviewerByName,
+  reviewersNamed,
+  roundStatus,
+  roundsFrom,
+  summaryBody,
+  triggerBody,
+  triggerRefusal,
+} from "./lib.mjs";
+
+// ---------------------------------------------------------------------------
+// GitHub plumbing comes from the gh-pr package (same repo, same commit).
+
+/** The head's CI summary, or null with the reason when this token can't read checks. */
+function ciFor(slug, sha) {
+  try {
+    return ciSummary(checkRunsFor(slug, sha), statusesFor(slug, sha));
+  } catch (err) {
+    return { unavailable: err.message };
+  }
+}
+
+const repoSlug = (opts) => ghRepoSlug(opts.repo);
+
+// ---------------------------------------------------------------------------
+// Reading the PR
+
+function fetchEvents({ owner, repo }, pr) {
+  return {
+    issueComments: getAll(`repos/${owner}/${repo}/issues/${pr}/comments`),
+    reviews: getAll(`repos/${owner}/${repo}/pulls/${pr}/reviews`),
+    prReactions: getAll(`repos/${owner}/${repo}/issues/${pr}/reactions`),
+  };
+}
+
+function reactionsFor({ owner, repo }, round) {
+  const out = {};
+  for (const t of Object.values(round.triggers)) {
+    out[t.id] = getAll(`repos/${owner}/${repo}/issues/comments/${t.id}/reactions`);
+  }
+  return out;
+}
+
+function pickRound(issueComments, wanted) {
+  const rounds = roundsFrom(issueComments);
+  const round = wanted ? rounds.find((r) => r.round === wanted) : rounds.at(-1);
+  if (!round)
+    throw new Error(
+      wanted ? `no trigger comments for round ${wanted}` : "no review round triggered yet",
+    );
+  return round;
+}
+
+function statusOf(slug, pr, wantedRound) {
+  const events = fetchEvents(slug, pr);
+  const round = pickRound(events.issueComments, wantedRound);
+  return roundStatus(round, events, { reactionsByTrigger: reactionsFor(slug, round) });
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+
+const commands = {
+  config(_slug, _opts, config) {
+    return config;
+  },
+
+  state(slug, opts, config) {
+    const { issueComments } = fetchEvents(slug, opts.pr);
+    return {
+      ...loopState(issueComments, { roundCap: config.round_cap }),
+      rounds: roundsFrom(issueComments),
+    };
+  },
+
+  trigger(slug, opts, config) {
+    const { owner, repo } = slug;
+    const pull = getJson(`repos/${owner}/${repo}/pulls/${opts.pr}`);
+    const head = pull.head.sha;
+    if (!opts["no-head-check"]) {
+      const local = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      if (local !== head) {
+        throw new Error(
+          `local HEAD ${local.slice(0, 8)} is not the PR head ${head.slice(0, 8)}: push first, so reviewers see what you have`,
+        );
+      }
+    }
+    const { issueComments } = fetchEvents(slug, opts.pr);
+    const state = loopState(issueComments, { roundCap: config.round_cap });
+    const round = opts.round !== undefined ? parseRound(opts.round) : state.nextRound;
+    const refusal = triggerRefusal(state, round, { override: Boolean(opts.override) });
+    if (refusal) throw new Error(refusal);
+    // Resolve every name before posting anything, so a typo can't leave the
+    // round half-triggered. Only reviewers the consumer enabled may be posted.
+    const enabled = reviewersNamed(config.reviewers);
+    const reviewers = opts.reviewers
+      ? String(opts.reviewers)
+          .split(",")
+          .map((n) => {
+            const r = reviewerByName(n.trim());
+            if (!enabled.includes(r))
+              throw new Error(
+                `reviewer "${r.name}" is not enabled (the reviewers binding is ${config.reviewers.join(", ")})`,
+              );
+            return r;
+          })
+      : enabled;
+    const posted = [];
+    for (const reviewer of reviewers) {
+      const body = triggerBody(reviewer, { round, head: head.slice(0, 12) });
+      try {
+        const c = sendJson("POST", `repos/${owner}/${repo}/issues/${opts.pr}/comments`, { body });
+        posted.push({ reviewer: reviewer.name, commentId: c.id, url: c.html_url });
+      } catch (err) {
+        // The round's expected reviewers are its trigger comments, so a missing
+        // one would never be waited for. Fail loudly and say how to finish.
+        const rest = reviewers.slice(posted.length).map((r) => r.name);
+        throw new Error(
+          `posting the ${reviewer.name} trigger failed (${err.message}). Posted: ${posted.map((p) => p.reviewer).join(", ") || "none"}. ` +
+            `Finish the round with: trigger --pr ${opts.pr} --round ${round} --reviewers ${rest.join(",")}`,
+        );
+      }
+    }
+    return { round, head, posted };
+  },
+
+  result(slug, opts) {
+    const reviewer = reviewerByName(opts.reviewer ?? "claude");
+    const round = parseRound(opts.round);
+    const events = { ...fetchEvents(slug, opts.pr), reactions: [] };
+    // --trigger is optional: a run started by hand may have been given none.
+    // The workflow's guard passes its run's start time, so a result an earlier
+    // run posted for the same round can't stand in for this run's.
+    const createdAt = opts.since ?? "1970-01-01T00:00:00Z";
+    if (Number.isNaN(Date.parse(createdAt)))
+      throw new Error(`--since must be an ISO time, got ${createdAt}`);
+    const since = { id: triggerId(opts), round, createdAt, head: null };
+    return { reviewer: reviewer.name, round, ...reviewer.classify(since, events) };
+  },
+
+  status(slug, opts) {
+    return statusOf(slug, opts.pr, opts.round !== undefined ? parseRound(opts.round) : null);
+  },
+
+  async wait(slug, opts) {
+    const interval = Number(opts.interval ?? 60) * 1000;
+    let failures = 0;
+    for (;;) {
+      let s;
+      try {
+        s = statusOf(slug, opts.pr, opts.round !== undefined ? parseRound(opts.round) : null);
+        failures = 0;
+      } catch (err) {
+        // A GitHub blip shouldn't end a 40-minute wait; five in a row should.
+        if (++failures >= 5) throw err;
+        process.stderr.write(`[pr-review] poll failed (${failures}/5): ${err.message}\n`);
+        await new Promise((r) => setTimeout(r, interval));
+        continue;
+      }
+      process.stderr.write(
+        `[pr-review] round ${s.round}: ${s.reviewers.map((r) => `${r.reviewer}=${r.state}`).join(" ")}\n`,
+      );
+      if (s.allTerminal) return s;
+      await new Promise((r) => setTimeout(r, interval));
+    }
+  },
+
+  collect(slug, opts) {
+    const { owner, repo } = slug;
+    const events = fetchEvents(slug, opts.pr);
+    const round = pickRound(
+      events.issueComments,
+      opts.round !== undefined ? parseRound(opts.round) : null,
+    );
+    const since = Object.values(round.triggers)
+      .map((t) => t.createdAt)
+      .sort()[0];
+    const reviewComments = getAll(`repos/${owner}/${repo}/pulls/${opts.pr}/comments`);
+    const threads = buildThreads(reviewComments, listThreads(slug, opts.pr, threadsApi()), {
+      since,
+    });
+    return {
+      round: round.round,
+      since,
+      openThreads: threads.filter((t) => !t.resolved),
+      // --all: settled threads too, so a reviewer can avoid re-raising them.
+      ...(opts.all ? { resolvedThreads: threads.filter((t) => t.resolved) } : {}),
+      reviewBodies: reviewBodies(events.reviews, { since }),
+    };
+  },
+
+  reply(slug, opts) {
+    const { owner, repo } = slug;
+    const c = sendJson(
+      "POST",
+      `repos/${owner}/${repo}/pulls/${opts.pr}/comments/${opts.to}/replies`,
+      {
+        body: ensureFooter(bodyFrom(opts)),
+      },
+    );
+    return { commentId: c.id, url: c.html_url };
+  },
+
+  resolve(slug, opts) {
+    return resolveThread(slug, opts.pr, Number(opts.comment), threadsApi());
+  },
+
+  info({ owner, repo }, opts) {
+    const p = JSON.parse(gh([`repos/${owner}/${repo}/pulls/${opts.pr}`]));
+    const reviews = getAll(`repos/${owner}/${repo}/pulls/${opts.pr}/reviews`);
+    return {
+      title: p.title,
+      body: p.body,
+      base: p.base.ref,
+      head: p.head.sha,
+      draft: p.draft,
+      // null while GitHub is still computing it; ask again in a minute.
+      mergeable: p.mergeable,
+      mergeableState: p.mergeable_state,
+      ci: ciFor({ owner, repo }, p.head.sha),
+      claudeReviews: claudeReviews(reviews),
+    };
+  },
+
+  "claude-review"({ owner, repo }, opts) {
+    const raw = opts.json !== undefined ? String(opts.json) : readFileSync(0, "utf8");
+    const trigger = triggerId(opts);
+    const review = checkClaudeReview(JSON.parse(raw), { round: parseRound(opts.round), trigger });
+    const r = sendJson("POST", `repos/${owner}/${repo}/pulls/${opts.pr}/reviews`, review);
+    return { reviewId: r.id, url: r.html_url };
+  },
+
+  "claude-reply"(slug, opts) {
+    const { owner, repo } = slug;
+    assertClaudeThread(JSON.parse(gh([`repos/${owner}/${repo}/pulls/comments/${opts.to}`])));
+    const c = sendJson(
+      "POST",
+      `repos/${owner}/${repo}/pulls/${opts.pr}/comments/${opts.to}/replies`,
+      { body: claudeFollowUpBody(bodyFrom(opts)) },
+    );
+    return { commentId: c.id, url: c.html_url };
+  },
+
+  summary(slug, opts) {
+    const { owner, repo } = slug;
+    const body = summaryBody(bodyFrom(opts), { round: parseRound(opts.round), state: opts.state });
+    const c = sendJson("POST", `repos/${owner}/${repo}/issues/${opts.pr}/comments`, { body });
+    return { commentId: c.id, url: c.html_url };
+  },
+};
+
+/** --trigger as a comment id, or null when absent or empty (a run started by hand). */
+function triggerId(opts) {
+  if (opts.trigger === undefined || opts.trigger === true || opts.trigger === "") return null;
+  const id = Number(opts.trigger);
+  if (!Number.isInteger(id) || id < 1)
+    throw new Error(`--trigger must be a comment id, got ${opts.trigger}`);
+  return id;
+}
+
+function bodyFrom(opts) {
+  if (opts["body-file"]) return readFileSync(opts["body-file"], "utf8");
+  if (opts.body) return String(opts.body);
+  throw new Error("give --body or --body-file");
+}
+
+function parseArgs(argv) {
+  const [cmd, ...rest] = argv;
+  const opts = {};
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (!a.startsWith("--")) throw new Error(`unexpected argument "${a}"`);
+    const key = a.slice(2);
+    const next = rest[i + 1];
+    if (next === undefined || next.startsWith("--")) opts[key] = true;
+    else opts[key] = rest[++i];
+  }
+  return { cmd, opts };
+}
+
+async function main() {
+  const { cmd, opts } = parseArgs(process.argv.slice(2));
+  const run = commands[cmd];
+  if (!run) {
+    process.stderr.write(`usage: pr-review.mjs <${Object.keys(commands).join("|")}> --pr N ...\n`);
+    process.exit(64);
+  }
+  const config = loadConfig();
+  if (cmd === "config") {
+    process.stdout.write(JSON.stringify(config, null, 2) + "\n");
+    return;
+  }
+  if (!opts.pr) throw new Error("--pr N is required");
+  const out = await run(repoSlug(opts), opts, config);
+  process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+}
+
+main().catch((err) => {
+  const msg = err.stderr ? `${err.message}\n${err.stderr}` : err.message;
+  process.stderr.write(`pr-review: ${msg}\n`);
+  process.exit(1);
+});

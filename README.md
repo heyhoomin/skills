@@ -1,0 +1,43 @@
+# heyhoomin/skills
+
+Agent skills for coding agents (Claude Code, Codex and others), packaged for [skill-solidly](https://github.com/heyhoomin/skill-solidly). Each folder under `skills/` is its own package with its own parameters; they share this repo and its commits. A one-skill package is simply the skill's folder (`skills/<name>/SKILL.md`), as in other skill repos; a package with several skills has one folder per skill (`skills/<package>/<skill>/SKILL.md`).
+
+| Package | Entry points | Parts | What it does |
+|---|---|---|---|
+| [file-pr](skills/file-pr/) | `file-pr` | | Open a PR the way the repo expects (issue, body, Decisions section), then run the skill bound to `after_open` |
+| [review-loop](skills/review-loop/) | `start-review`, `review-round` | `review-address-or-punt` | A multi-reviewer PR review loop (Claude, Codex, CodeRabbit) driven round by round until it converges |
+| [reviewer-claude](skills/reviewer-claude/) | | `reviewer` | The Claude reviewer review-loop runs in CI |
+| [gh-pr](skills/gh-pr/) | | | GitHub pull-request plumbing that other packages' scripts import (no skills) |
+
+Entry points are meant for an agent's menu; parts are building blocks other skills use. skill-solidly puts only what you enable on the menu, and parts only on explicit opt-in.
+
+## Use
+
+```yaml
+# skill-solidly.yml in your repo
+targets: [claude, codex]
+dependencies:
+  file-pr: heyhoomin/skills/skills/file-pr#main
+  review-loop: heyhoomin/skills/skills/review-loop#main
+enable:
+  - file-pr:file-pr
+  - review-loop:review-round
+  - { skill: review-loop:start-review, invocation: explicit }
+settings:
+  issue_tracker: github
+args:
+  file-pr:
+    after_open: review-loop:start-review
+```
+
+Then run `skill-solidly sync` and commit the result. See each package's README for its parameters and setup.
+
+## Tests
+
+```sh
+npm test
+```
+
+## License
+
+MIT

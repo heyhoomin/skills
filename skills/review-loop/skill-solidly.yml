@@ -1,0 +1,21 @@
+name: review-loop
+description: A multi-reviewer PR review loop (Claude, Codex, CodeRabbit) that an agent drives round by round until it converges or hits a cap.
+exports:              # entry points: name -> skill directory (each holds a SKILL.md)
+  start-review: start-review
+  review-round: review-round
+parts:                # building blocks: used by the skills above, not meant for an agent's menu
+  review-address-or-punt: review-address-or-punt
+params:               # the package's signature
+  base_branch: { type: string, default: main }
+  issue_tracker: { type: "enum[none, github, linear]", default: none }
+  round_cap: { type: int, default: 5 }
+  reviewers: { type: "list<enum[claude, codex, coderabbit]>", default: [claude, codex] }
+  claude_reviewer: { type: skill, default: "../reviewer-claude" }
+  extra_patterns: { type: file, default: null }   # the repo's own triage patterns, read after the package's patterns.md
+  triage_reference: { type: file, default: "michael-denyer/pstack-claude/plugins/pstack/skills/poteto-mode/references/bugbot-triage.md#ef14a979d2c0769e98d11ec2d45ac0a41ceaea6c" }
+dependencies:
+  gh-pr: ../gh-pr        # GitHub plumbing for scripts/ (same repo, same commit)
+peers:
+  - { kind: agents-md-section, section: Code Review Rules }
+tools: {}
+capabilities: [github.pr.read, github.pr.write, github.issues.write]

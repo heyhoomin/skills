@@ -1,0 +1,11 @@
+name: reviewer-claude
+description: The Claude reviewer for review-loop - one read-only review per round, wrapping an upstream code-review skill with correctness and security passes.
+parts:                # a building block: run by review-loop's workflow, not meant for an agent's menu
+  reviewer: .           # this folder is the skill
+params:               # the package's signature
+  code_review: { type: skill, default: "mattpocock/skills/skills/engineering/code-review#6634aff3416b6cd9cc6ac825ab68349096ff35eb" }
+dependencies: {}
+peers:
+  - { kind: agents-md-section, section: Code Review Rules }
+tools: {}
+capabilities: [github.pr.read, github.pr.write]

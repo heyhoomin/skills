@@ -1,0 +1,14 @@
+name: file-pr
+description: Open a pull request the way the repo expects - issue linked, body written, settled decisions recorded - and hand off to whatever should happen next.
+exports:              # name -> skill directory (each holds a SKILL.md)
+  file-pr: .            # this folder is the skill
+params:               # the package's signature
+  base_branch: { type: string, default: main }
+  issue_tracker: { type: "enum[none, github, linear]", default: none }
+  issue_linker: { type: skill, default: null }       # how to find or create the issue; unset: the generic steps per issue_tracker
+  pr_body: { type: skill, default: "mattpocock/skills/skills/engineering/pr#6634aff3416b6cd9cc6ac825ab68349096ff35eb" }
+  after_open: { type: skill, default: null }         # run once the PR is open, e.g. review-loop's start-review
+dependencies: {}
+peers: []
+tools: {}
+capabilities: [github.pr.write]
