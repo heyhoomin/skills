@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/heyhoomin-logo-dark.svg">
+    <img src="assets/heyhoomin-logo.svg" alt="heyhoomin" width="320">
+  </picture>
+</p>
+
 # heyhoomin/skills
 
 Agent skills for coding agents (Claude Code, Codex and others), packaged for [skill-solidly](https://github.com/heyhoomin/skill-solidly). Each folder under `skills/` is its own package with its own parameters; they share this repo and its commits. A one-skill package is simply the skill's folder (`skills/<name>/SKILL.md`), as in other skill repos; a package with several skills has one folder per skill (`skills/<package>/<skill>/SKILL.md`).
