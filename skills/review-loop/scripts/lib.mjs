@@ -48,6 +48,8 @@ export const REVIEWERS = [
     //   `@coderabbitai review` overrides, so that notice is not a skip.
     // - A review with a body is a finished pass; its empty-bodied reviews are
     //   only thread replies.
+    // - Out of reviews (free OSS limit), it rewrites the summary comment to
+    //   "Review limit reached" and reviews nothing: a skip, not a done.
     classify(trigger, events) {
       const mine = events.issueComments.filter((c) => this.isLogin(loginOf(c)));
       const isSummary = (c) => /summarize by coderabbit\.ai/.test(c.body ?? "");
@@ -85,6 +87,11 @@ export const REVIEWERS = [
         };
       }
       if (summary) {
+        // The same summary comment carries its rate-limit notice ("Review
+        // limit reached"): that round got no review, so it is a skip.
+        if (/rate limited by coderabbit\.ai|Review limit reached/i.test(summary.body)) {
+          return { state: "skipped", at: summary.updated_at, detail: "rate limited (review limit reached)" };
+        }
         const skipNotice = /skip review by coderabbit\.ai|Review skipped/.test(summary.body);
         if (!skipNotice) return { state: "done", at: summary.updated_at };
         if (!/Auto reviews are disabled/i.test(summary.body)) {

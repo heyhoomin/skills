@@ -182,6 +182,17 @@ test("coderabbit: a late review of an earlier commit doesn't finish the round", 
   assert.equal(statusFor("coderabbit", { reviews: [late] }).state, "pending");
 });
 
+test("coderabbit: a rate-limited summary is a skip, not a done", () => {
+  const limited = comment(
+    "coderabbitai[bot]",
+    "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n> [!WARNING]\n> ## Review limit reached",
+    2,
+  );
+  const s = statusFor("coderabbit", { issueComments: [limited] });
+  assert.equal(s.state, "skipped");
+  assert.match(s.detail, /rate limited/);
+});
+
 test("coderabbit: an acknowledgement alone is started; a skip or rate limit is skipped", () => {
   const ack = comment("coderabbitai[bot]", "@dev-human I'll review the latest changes.", 1);
   assert.equal(statusFor("coderabbit", { issueComments: [ack] }).state, "started");
