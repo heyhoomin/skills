@@ -58,11 +58,14 @@ export const REVIEWERS = [
 
       const finished = replies.find((c) => /Review (finished|completed)/i.test(c.body ?? ""));
       if (finished) return { state: "done", at: finished.updated_at ?? finished.created_at };
+      // Only a review of this round's head: a late review of an earlier
+      // commit, landing after this trigger, belongs to the round before.
       const review = events.reviews.find(
         (r) =>
           this.isLogin(loginOf(r)) &&
           isAfter(r.submitted_at, trigger.createdAt) &&
-          cleanBody(r.body) !== "",
+          cleanBody(r.body) !== "" &&
+          (!trigger.head || !r.commit_id || r.commit_id.startsWith(trigger.head)),
       );
       if (review) return { state: "done", at: review.submitted_at };
 

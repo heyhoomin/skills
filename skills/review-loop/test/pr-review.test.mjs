@@ -177,6 +177,11 @@ test("coderabbit: a review with a body is done; an empty thread-reply review is 
   );
 });
 
+test("coderabbit: a late review of an earlier commit doesn't finish the round", () => {
+  const late = review("coderabbitai[bot]", "## Review comments", 2, "0ldc0mmit000");
+  assert.equal(statusFor("coderabbit", { reviews: [late] }).state, "pending");
+});
+
 test("coderabbit: an acknowledgement alone is started; a skip or rate limit is skipped", () => {
   const ack = comment("coderabbitai[bot]", "@dev-human I'll review the latest changes.", 1);
   assert.equal(statusFor("coderabbit", { issueComments: [ack] }).state, "started");
