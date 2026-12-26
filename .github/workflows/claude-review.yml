@@ -158,7 +158,7 @@ jobs:
       # submodule) and puts its CLI on PATH. No check here: a review should
       # still run on a repo whose skill setup has drifted.
       - name: Fetch the agent-skill packages
-        uses: heyhoomin/skill-solidly@f72b54bfe660903ab56fa747ee93e524cc574978
+        uses: heyhoomin/skill-solidly@8484ccb0a29177f5adbf96448d1bdab3bdc90b06
         with:
           check: "false"
 
