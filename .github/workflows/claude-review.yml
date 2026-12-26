@@ -242,7 +242,9 @@ jobs:
           # runs the default branch's workflow for issue_comment). A manual run
           # from a branch may not match, so it posts with the run's own token,
           # as github-actions[bot]. lib.mjs accepts both.
-          github_token: ${{ github.event_name == 'issue_comment' && '' || github.token }}
+          # (Written this way round: an empty string is falsy in expressions, so
+          # "comment && '' || token" would always give the token.)
+          github_token: ${{ github.event_name != 'issue_comment' && github.token || '' }}
           show_full_output: true
           prompt: |
             Run the skill at ${{ steps.bindings.outputs.reviewer }}/SKILL.md (the review loop's Claude reviewer).
