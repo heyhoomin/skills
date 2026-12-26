@@ -45,14 +45,16 @@ jobs:
       actions: read
       checks: read
       statuses: read
+      id-token: write # lets the review post as the Claude GitHub App (needs the app installed)
     uses: heyhoomin/skills/.github/workflows/claude-review.yml@<sha>
     with:
       pr: ${{ github.event.issue.number || inputs.pr }}
       round: ${{ inputs.round }}
       trigger: ${{ github.event.comment.id || inputs.trigger }}
       commenter: ${{ github.event.comment.user.login }}
-      # Optional. Leave out to use claude-code-action's defaults.
-      # model: <model id>
+      # Optional. Leave out to use claude-code-action's defaults. A repository
+      # variable lets you change the model without a commit.
+      # model: ${{ vars.CLAUDE_REVIEW_MODEL }}
       # effort: <low|medium|high|xhigh|max>
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

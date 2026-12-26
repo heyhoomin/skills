@@ -74,6 +74,7 @@ jobs:
       actions: read
       checks: read # pr-review.mjs info reports the head's CI
       statuses: read # ...including commit statuses
+      id-token: write # comment runs: exchange for the Claude app's token
     env:
       # HELPER (review-loop's scripts/) is set once skill-solidly has fetched the packages.
       HELPER: ""
@@ -234,12 +235,14 @@ jobs:
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # The run's own token, not the Claude app's: the action hands out
-          # the app's token only when the workflow file matches the default
-          # branch's copy, so a PR that changes the workflow could never get
-          # its own review. The reviewer posts as github-actions[bot]
-          # (lib.mjs accepts it).
-          github_token: ${{ github.token }}
+          # For a comment, no token: the action exchanges the run's OIDC token
+          # for the Claude GitHub App's, so the review posts as claude[bot].
+          # It does that only when the workflow file matches the default
+          # branch's copy, which a comment-triggered run always does (GitHub
+          # runs the default branch's workflow for issue_comment). A manual run
+          # from a branch may not match, so it posts with the run's own token,
+          # as github-actions[bot]. lib.mjs accepts both.
+          github_token: ${{ github.event_name == 'issue_comment' && '' || github.token }}
           show_full_output: true
           prompt: |
             Run the skill at ${{ steps.bindings.outputs.reviewer }}/SKILL.md (the review loop's Claude reviewer).
