@@ -3,6 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,25 +17,37 @@ import {
   checkClaudeReview,
   claudeFollowUpBody,
   ciSummary,
+  rateLimitedRefusal,
   claudeReviews,
   cleanBody,
+  convergedRefusal,
+  countedAt,
   ensureFooter,
   loopState,
+  newWorkCommits,
+  newWorkLogArgs,
+  newWorkPlan,
+  baselineHead,
+  newWorkSubjects,
   parseMarker,
   parseRepo,
   parseRound,
+  previousHead,
   renderMarker,
   reviewBodies,
   reviewerByName,
   reviewerForComment,
   reviewerForLogin,
+  reviewersFor,
   reviewersNamed,
+  reviewersRefusal,
   roundStatus,
   roundsFrom,
   summaryBody,
   triggerBody,
   triggerRefusal,
 } from "../scripts/lib.mjs";
+import { classifyCommits } from "../scripts/git-history.mjs";
 
 const T0 = "2026-12-20T10:00:00Z";
 const at = (min) => new Date(Date.parse(T0) + min * 60000).toISOString();
@@ -58,8 +71,12 @@ const review = (login, body, min, commitId = "abc1234deadbeef") => ({
   submitted_at: at(min),
   commit_id: commitId,
 });
-const trigger = (reviewer, round, min) =>
-  comment("dev-human", triggerBody(reviewerByName(reviewer), { round, head: "abc1234" }), min);
+const trigger = (reviewer, round, min, newWork = false) =>
+  comment(
+    "dev-human",
+    triggerBody(reviewerByName(reviewer), { round, head: "abc1234", newWork }),
+    min,
+  );
 
 // ---------------------------------------------------------------------------
 
@@ -182,15 +199,15 @@ test("coderabbit: a late review of an earlier commit doesn't finish the round", 
   assert.equal(statusFor("coderabbit", { reviews: [late] }).state, "pending");
 });
 
-test("coderabbit: a rate-limited summary is a skip, not a done", () => {
+test("coderabbit: a rate-limited summary is rate-limited, not a done", () => {
   const limited = comment(
     "coderabbitai[bot]",
     "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n> [!WARNING]\n> ## Review limit reached",
     2,
   );
   const s = statusFor("coderabbit", { issueComments: [limited] });
-  assert.equal(s.state, "skipped");
-  assert.match(s.detail, /rate limited/);
+  assert.equal(s.state, "rate-limited");
+  assert.equal(s.detail, "Review limit reached");
 });
 
 test("coderabbit: an acknowledgement alone is started; a skip or rate limit is skipped", () => {
@@ -435,6 +452,91 @@ test("coderabbit: the summary comment drives started / done; the auto-off notice
   assert.equal(statusFor("coderabbit", { issueComments: [stale] }).state, "pending");
 });
 
+test("coderabbit: a rate-limit notice is rate-limited, never done", () => {
+  const notice =
+    "> [!WARNING]\n> ## Rate limit exceeded\n>\n> `@dev-human` has exceeded the limit for the number of commits that can be reviewed per hour. Please wait **25 minutes and 3 seconds** before requesting another review.";
+  // Edited into the summary, which still carries the last round's walkthrough.
+  const summary = crSummary(`${notice}\n<!-- walkthrough_start -->\n## Walkthrough\nold`, -30, 3);
+  const s = statusFor("coderabbit", { issueComments: [summary] });
+  assert.equal(s.state, "rate-limited");
+  assert.equal(s.detail, "retry after 25 minutes and 3 seconds");
+  // As a reply to the trigger, too (it used to read as "skipped").
+  const reply = comment("coderabbitai[bot]", "## Review limit reached\nTry later.", 2);
+  assert.equal(statusFor("coderabbit", { issueComments: [reply] }).state, "rate-limited");
+  // A finished pass still wins.
+  const finished = comment("coderabbitai[bot]", "Review finished.", 4);
+  assert.equal(statusFor("coderabbit", { issueComments: [reply, finished] }).state, "done");
+
+  // The notice as it was observed (links trimmed).
+  const seen = crSummary(
+    '<a href="https://app.coderabbit.ai/change-stack/x"></a>\n<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n> [!WARNING]\n> ## Review limit reached\n> \n> Enable **usage-based reviews** in Billing to review now. Otherwise, wait until the next included review is available.\n> \n> **Next included review available in 10 minutes.**\n',
+    -30,
+    3,
+  );
+  const s2 = statusFor("coderabbit", { issueComments: [seen] });
+  assert.equal(s2.state, "rate-limited");
+  assert.equal(s2.detail, "retry after 10 minutes");
+  // The words in a walkthrough or a chat reply are not a notice.
+  const inProgress = crSummary(
+    "<!-- This is an auto-generated comment: review in progress by coderabbit.ai -->\nCurrently processing\n<!-- walkthrough_start -->\n## Walkthrough\nAdds a 429 handler for when the rate limit exceeded.\n## Rate limit exceeded handling",
+    -30,
+    3,
+  );
+  assert.equal(statusFor("coderabbit", { issueComments: [inProgress] }).state, "started");
+  const walkthroughOnly = crSummary(
+    '<!-- final_review_risk_coverage:{"sourceCommitId":"abc1234deadbeef0","coveredCommitId":"abc1234deadbeef0","kind":"reviewed"} -->\n<!-- walkthrough_start -->\n## Rate limit reached handling\nRATE_LIMIT_NOTICE matches it.',
+    -30,
+    5,
+  );
+  assert.equal(statusFor("coderabbit", { issueComments: [walkthroughOnly] }).state, "done");
+  const quoting = comment(
+    "coderabbitai[bot]",
+    "Right, a rate limit reached notice isn't a review.",
+    2,
+  );
+  assert.equal(statusFor("coderabbit", { issueComments: [quoting] }).state, "started");
+  const noWait = comment("coderabbitai[bot]", "> ## Review limit reached\n> Try later.", 2);
+  assert.equal(statusFor("coderabbit", { issueComments: [noWait] }).detail, "Review limit reached");
+});
+
+test("coderabbit: an edited summary is done only if it covers the triggered head", () => {
+  const coverage = (sha) =>
+    `<!-- final_review_risk_coverage:{"sourceCommitId":"${sha}","coveredCommitId":"${sha}","kind":"reviewed"} -->\n## Walkthrough\nAdds a loop.`;
+  const old = crSummary(coverage("0123456789abcdef"), -30, 5);
+  assert.equal(statusFor("coderabbit", { issueComments: [old] }).state, "pending");
+  const current = crSummary(coverage("abc1234deadbeef0"), -30, 5);
+  assert.equal(statusFor("coderabbit", { issueComments: [current] }).state, "done");
+});
+
+test("rateLimitedRefusal: no continue or converged past a reviewer that reviewed nothing", () => {
+  const status = {
+    round: 3,
+    reviewers: [
+      { reviewer: "claude", state: "done" },
+      { reviewer: "coderabbit", state: "rate-limited", detail: "retry after 25 minutes" },
+    ],
+  };
+  for (const state of ["continue", "converged"]) {
+    const refusal = rateLimitedRefusal(status, state);
+    assert.match(refusal, /coderabbit \(retry after 25 minutes\) reviewed nothing/);
+    assert.match(refusal, /--round 3 --reviewers coderabbit/);
+  }
+  assert.equal(rateLimitedRefusal(status, "needs-developer"), null);
+  assert.equal(rateLimitedRefusal(status, "capped"), null);
+  assert.equal(rateLimitedRefusal(status, "converged", { override: true }), null);
+  // No timeout holds the round, CodeRabbit's included: a push after its pass
+  // overwrites the summary that showed it, so a timeout can't tell "reviewed
+  // nothing" from "finished, then overwritten" (raised in a round-3 review).
+  const timedOut = (reviewer) => ({
+    round: 3,
+    reviewers: [{ reviewer, state: "timeout", detail: "no result after 40 min (was pending)" }],
+  });
+  assert.equal(rateLimitedRefusal(timedOut("coderabbit"), "continue"), null);
+  assert.equal(rateLimitedRefusal(timedOut("codex"), "converged"), null);
+  const clean = { round: 3, reviewers: [{ reviewer: "claude", state: "done" }] };
+  assert.equal(rateLimitedRefusal(clean, "converged"), null);
+});
+
 // Codex's single, edited summary comment and its reactions, as observed
 const CODEX = "chatgpt-codex-connector[bot]";
 const codexSummary = (body, createdMin, updatedMin) => ({
@@ -500,6 +602,291 @@ test("triggerRefusal: next round when allowed, the open round to finish it, else
   for (let r = 1; r <= DEFAULT_ROUND_CAP; r++) capped.push(t(r, 2 * r - 2), sum(r, "continue", 2 * r - 1));
   assert.match(triggerRefusal(S(capped), DEFAULT_ROUND_CAP + 1), /round cap/);
   assert.equal(triggerRefusal(S(capped), DEFAULT_ROUND_CAP + 1, { override: true }), null);
+});
+
+test("CodeRabbit reviews the first round of each count; Claude and Codex review every round", () => {
+  const names = (rs) => rs.map((r) => r.name).sort();
+  assert.deepEqual(names(reviewersFor(1)), ["claude", "coderabbit", "codex"]);
+  assert.deepEqual(names(reviewersFor(2)), ["claude", "codex"]);
+  assert.deepEqual(names(reviewersFor(4, { newWork: true })), ["claude", "coderabbit", "codex"]);
+});
+
+test("only commits whose subject starts with review: are review fixes", () => {
+  assert.deepEqual(
+    newWorkSubjects([
+      "review: round 2 fixes (#1)",
+      "Review: round 3 nits (#1)",
+      "ci: read the URL from a repo variable (#1)",
+      "fix: review finding on foo.ts", // a fix without the prefix counts as new work
+      "",
+    ]),
+    ["ci: read the URL from a repo variable (#1)", "fix: review finding on foo.ts"],
+  );
+});
+
+test("the new-work marker round-trips, and is left off ordinary rounds", () => {
+  const cr = reviewerByName("coderabbit");
+  assert.equal(
+    parseMarker(triggerBody(cr, { round: 3, head: "h" }), "pr-review-trigger").newWork,
+    undefined,
+  );
+  assert.equal(
+    parseMarker(triggerBody(cr, { round: 3, head: "h", newWork: true }), "pr-review-trigger")
+      .newWork,
+    true,
+  );
+  const rounds = roundsFrom([
+    trigger("claude", 2, 0),
+    trigger("coderabbit", 3, 10, true),
+    trigger("claude", 3, 11),
+  ]);
+  assert.deepEqual(
+    rounds.map((r) => [r.round, r.newWork]),
+    [
+      [2, false],
+      [3, true],
+    ],
+  );
+});
+
+test("new work restarts the count: the cap counts from it, and it may follow a converged round", () => {
+  const sum = (round, state, min) => comment("dev-human", summaryBody("x", { round, state }), min);
+  const rounds = (from, to, startMin) => {
+    const out = [];
+    for (let r = from; r <= to; r++)
+      out.push(
+        trigger("claude", r, startMin + 2 * r, r === from && from > 1),
+        sum(r, "continue", startMin + 2 * r + 1),
+      );
+    return out;
+  };
+
+  // Rounds 1-3, then new work in round 4: the count is 1 there, not 4.
+  const withReset = rounds(1, 3, 0).concat(rounds(4, 4, 100));
+  const st = loopState(withReset);
+  assert.equal(st.countStart, 4);
+  assert.equal(st.counted, 1);
+  assert.equal(st.mayStartNextRound, true);
+
+  // Five rounds counted from round 4 reach the cap at round 8.
+  const capped = rounds(1, 3, 0).concat(rounds(4, 8, 100));
+  assert.equal(loopState(capped).counted, DEFAULT_ROUND_CAP);
+  assert.equal(loopState(capped).capReached, true);
+  assert.match(triggerRefusal(loopState(capped), 9), /round cap/);
+
+  // Converged, then new work pushed: the next round may start without --override.
+  const conv = [trigger("claude", 1, 0), sum(1, "converged", 1)];
+  assert.match(triggerRefusal(loopState(conv), 2), /--override/);
+  assert.equal(triggerRefusal(loopState(conv), 2, { newWork: true }), null);
+  // A developer stop still needs the developer, new work or not.
+  const stop = [trigger("claude", 1, 0), sum(1, "needs-developer", 1)];
+  assert.match(triggerRefusal(loopState(stop), 2, { newWork: true }), /--override/);
+  const capStop = [trigger("claude", 1, 0), sum(1, "capped", 1)];
+  assert.match(triggerRefusal(loopState(capStop), 2, { newWork: true }), /--override/);
+  // An unsummarized round still blocks the next.
+  assert.match(
+    triggerRefusal(loopState([trigger("claude", 1, 0)]), 2, { newWork: true }),
+    /no summary yet/,
+  );
+});
+
+test("new-work helpers: commit lines, the previous head, and a marker head that isn't a sha", () => {
+  assert.deepEqual(
+    newWorkCommits(["abc1234 review: round 1 fixes (#1)", "def5678 feat: more (#1)", ""]),
+    ["def5678 feat: more (#1)"],
+  );
+  const forged = comment(
+    "someone",
+    renderMarker("pr-review-trigger", { reviewer: "claude", round: 2, head: "--output=/tmp/x" }),
+    20,
+  );
+  const [r1, r2] = roundsFrom([trigger("claude", 1, 0), trigger("codex", 1, 1), forged]);
+  assert.equal(previousHead(r1), "abc1234");
+  assert.equal(r2.triggers.claude.head, null);
+  assert.equal(previousHead(r2), null);
+  assert.equal(previousHead(undefined), null);
+});
+
+test("newWorkLogArgs refuses anything but shas and ends options before the revisions", () => {
+  const args = newWorkLogArgs("abc1234", "def5678", "0123456");
+  assert.deepEqual(args.slice(-3), ["--end-of-options", "abc1234..def5678", "^0123456"]);
+  assert.throws(() => newWorkLogArgs("--output=/tmp/x", "def5678", "0123456"), /not a commit sha/);
+  assert.throws(() => newWorkLogArgs("abc1234", "def5678", null), /not a commit sha/);
+});
+
+test("a merge of the base branch isn't new work; a non-review commit on the branch is", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pr-review-"));
+  const git = (...a) =>
+    execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a], {
+      encoding: "utf8",
+    }).trim();
+  const commit = (msg) => {
+    git("commit", "-q", "--allow-empty", "-m", msg);
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    commit("base");
+    git("checkout", "-q", "-b", "feature");
+    const round1Head = commit("feat: the change (#1)");
+    git("checkout", "-q", "main");
+    const baseTip = commit("test(phone-bot): someone else's PR (#22)");
+    git("checkout", "-q", "feature");
+    commit("review: round 1 fixes (#1)");
+    git("merge", "-q", "--no-edit", "main");
+    const fixesOnly = git(...newWorkLogArgs(round1Head, git("rev-parse", "HEAD"), baseTip));
+    assert.deepEqual(newWorkCommits(fixesOnly.split("\n").filter(Boolean)), []);
+
+    commit("feat: more work pushed mid-loop (#1)");
+    const withWork = git(...newWorkLogArgs(round1Head, git("rev-parse", "HEAD"), baseTip));
+    assert.deepEqual(
+      newWorkCommits(withWork.split("\n").filter(Boolean)).map((l) => l.replace(/^\S+ /, "")),
+      ["feat: more work pushed mid-loop (#1)"],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("classifyCommits deepens a shallow clone before reading the range", () => {
+  // The case a reviewer built: the old head is reachable through one
+  // parent of a merge while the other parent's history is cut off, so in the
+  // shallow clone git log silently drops a feat: commit.
+  const root = mkdtempSync(join(tmpdir(), "pr-review-shallow-"));
+  const origin = join(root, "origin");
+  const clone = join(root, "clone");
+  const run = (cwd, ...a) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  const commit = (msg) => {
+    run(origin, "commit", "-q", "--allow-empty", "-m", msg);
+    return run(origin, "rev-parse", "HEAD");
+  };
+  try {
+    execFileSync("git", ["init", "-q", "-b", "main", origin]);
+    const old = commit("base");
+    run(origin, "checkout", "-q", "-b", "side");
+    commit("feat: new work (#1)");
+    const sideTip = commit("review: side fixes (#1)");
+    run(origin, "checkout", "-q", "-b", "feature", old);
+    commit("review: fixes (#1)");
+    run(origin, "merge", "-q", "--no-ff", "--no-edit", "side");
+    run(origin, "checkout", "-q", "main");
+    execFileSync("git", ["clone", "-q", "--no-local", "-b", "feature", origin, clone]);
+    // Cut the side parent off: its own parents are now missing from the clone.
+    writeFileSync(join(clone, ".git", "shallow"), `${sideTip}\n`);
+    const head = run(clone, "rev-parse", "HEAD");
+    assert.equal(run(clone, "rev-parse", "--is-shallow-repository"), "true");
+
+    const result = classifyCommits(old, head, "main", { cwd: clone });
+    assert.equal(result.newWork, true);
+    assert.deepEqual(
+      result.newWorkCommits.map((l) => l.replace(/^\S+ /, "")),
+      ["feat: new work (#1)"],
+    );
+    assert.equal(run(clone, "rev-parse", "--is-shallow-repository"), "false");
+
+    // A head that isn't a descendant (history rewritten) is refused, not guessed.
+    const unrelated = commit("unrelated on main");
+    run(clone, "fetch", "-q", "origin", "main");
+    assert.throws(
+      () => classifyCommits(unrelated, head, "main", { cwd: clone }),
+      /isn't an ancestor/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("newWorkPlan: flags, re-triggers on the same or a newer head, and no un-marking", () => {
+  const head = (h) => (c) => ({ ...c, body: c.body.replace('"head":"abc1234"', `"head":"${h}"`) });
+  const r1 = roundsFrom([trigger("claude", 1, 0)]);
+  // No CodeRabbit trigger yet: read the commits since the previous round's head.
+  assert.deepEqual(newWorkPlan(r1, 2, "fff0000aaaa"), { classifyFrom: "abc1234", already: false });
+  assert.deepEqual(newWorkPlan(r1, 2, "fff0000aaaa", { fixesOnly: true }), {
+    newWork: false,
+    fixesOnly: true,
+  });
+  assert.deepEqual(newWorkPlan(r1, 2, "fff0000aaaa", { newWork: true }), { newWork: true });
+  assert.throws(() => newWorkPlan(r1, 2, "f", { newWork: true, fixesOnly: true }), /not both/);
+  assert.deepEqual(newWorkPlan([], 1, "fff0000aaaa"), { newWork: false });
+
+  // Re-trigger of round 1 on the same head keeps it; on a newer head reads the gap.
+  assert.deepEqual(newWorkPlan(r1, 1, "abc1234deadbeef"), { newWork: false });
+  assert.deepEqual(newWorkPlan(r1, 1, "fff0000aaaa"), { classifyFrom: "abc1234", already: false });
+  assert.deepEqual(newWorkPlan(r1, 1, "fff0000aaaa", { newWork: true }), { newWork: true });
+
+  // A round posted as new work stays new work, and --fixes-only on it fails loudly.
+  const r2 = roundsFrom([
+    trigger("claude", 1, 0),
+    head("bbb2222")(trigger("coderabbit", 2, 10, true)),
+  ]);
+  assert.deepEqual(newWorkPlan(r2, 2, "bbb2222deadbeef"), { newWork: true });
+  // On a newer head it still reads what CodeRabbit hasn't seen.
+  assert.deepEqual(newWorkPlan(r2, 2, "ccc3333"), { classifyFrom: "bbb2222", already: true });
+  assert.throws(() => newWorkPlan(r2, 2, "ccc3333", { fixesOnly: true }), /can't be taken back/);
+  assert.deepEqual(newWorkPlan(r2, 3, "ccc3333"), { classifyFrom: "bbb2222", already: false });
+});
+
+test("newWorkPlan reads from CodeRabbit's head, so re-triggering others can't hide new work", () => {
+  const head = (h) => (c) => ({ ...c, body: c.body.replace('"head":"abc1234"', `"head":"${h}"`) });
+  // Round 2 is new work at bbb2222; a feature commit lands and only Claude is
+  // re-triggered, at ccc3333. Round 3 must still read from bbb2222.
+  const rounds = roundsFrom([
+    trigger("coderabbit", 1, 0),
+    head("bbb2222")(trigger("coderabbit", 2, 10, true)),
+    head("bbb2222")(trigger("claude", 2, 10, true)),
+    head("ccc3333")(trigger("claude", 2, 20, true)),
+  ]);
+  assert.equal(baselineHead(rounds), "bbb2222");
+  assert.equal(previousHead(rounds[1]), "ccc3333");
+  assert.deepEqual(newWorkPlan(rounds, 3, "ddd4444"), { classifyFrom: "bbb2222", already: false });
+  // Across review-only rounds CodeRabbit wasn't triggered in, its round-1 head still counts.
+  const later = roundsFrom([
+    trigger("coderabbit", 1, 0),
+    head("bbb2222")(trigger("claude", 2, 10)),
+    head("ccc3333")(trigger("claude", 3, 20)),
+  ]);
+  assert.deepEqual(newWorkPlan(later, 4, "ddd4444"), { classifyFrom: "abc1234", already: false });
+});
+
+test("--fixes-only sticks: later rounds read from the overruled round's head", () => {
+  // Round 1 at abc1234 with CodeRabbit; a misnamed `fix:` commit is overruled
+  // with --fixes-only in round 2 at bbb2222; round 3 has only review: commits.
+  const overruled = (reviewer) =>
+    comment(
+      "dev-human",
+      triggerBody(reviewerByName(reviewer), { round: 2, head: "bbb2222", fixesOnly: true }),
+      10,
+    );
+  const rounds = roundsFrom([
+    trigger("coderabbit", 1, 0),
+    trigger("claude", 1, 0),
+    overruled("claude"),
+    overruled("codex"),
+  ]);
+  assert.equal(rounds[1].fixesOnly, true);
+  assert.equal(baselineHead(rounds), "bbb2222");
+  assert.deepEqual(newWorkPlan(rounds, 3, "ccc3333"), { classifyFrom: "bbb2222", already: false });
+  // The marker is what records it.
+  assert.match(
+    triggerBody(reviewerByName("codex"), { round: 2, head: "bbb2222", fixesOnly: true }),
+    /"fixesOnly":true/,
+  );
+  assert.doesNotMatch(
+    triggerBody(reviewerByName("codex"), { round: 2, head: "bbb2222" }),
+    /fixesOnly/,
+  );
+});
+
+test("a new-work round must include CodeRabbit", () => {
+  const only = ["claude", "codex"].map(reviewerByName);
+  assert.equal(reviewersRefusal(only), null);
+  assert.match(reviewersRefusal(only, { newWork: true }), /must include coderabbit/);
+  assert.equal(reviewersRefusal(reviewersFor(3, { newWork: true }), { newWork: true }), null);
 });
 
 // ---------------------------------------------------------------------------
@@ -866,4 +1253,64 @@ test("ciSummary: a reusable workflow's reviewer check (<job> / claude-review) is
     ]),
     { failing: [], pending: [], passed: 1 },
   );
+});
+
+test("convergedRefusal: converged only when every reviewer of the round saw the PR head", () => {
+  const HEAD = "abc1234deadbeef0123";
+  const on = (reviewer, round, min, head) =>
+    comment("dev-human", triggerBody(reviewerByName(reviewer), { round, head }), min);
+  const round2 = [on("coderabbit", 2, 0, "abc1234deadb"), on("claude", 2, 0, "abc1234deadb")];
+
+  // Nothing pushed since the triggers: converged is allowed.
+  assert.equal(convergedRefusal(round2, 2, HEAD), null);
+
+  // A fix pushed during the round (a nit fix counts) hasn't been reviewed.
+  const refusal = convergedRefusal(round2, 2, "f5f6ca640fd5b48b");
+  assert.match(refusal, /coderabbit reviewed abc1234deadb/);
+  assert.match(refusal, /f5f6ca640fd5/);
+  assert.match(refusal, /trigger round 3/);
+  assert.doesNotMatch(refusal, /capped|--override instead/);
+  assert.match(refusal, /takes summary --override/);
+  assert.equal(convergedRefusal(round2, 2, "f5f6ca640fd5b48b", { override: true }), null);
+
+  // A reviewer re-triggered on the new head doesn't cover the ones that saw the old head.
+  const retriggered = [...round2, on("coderabbit", 2, 30, "f5f6ca640fd5")];
+  const partial = convergedRefusal(retriggered, 2, "f5f6ca640fd5b48b");
+  assert.match(partial, /claude reviewed abc1234deadb/);
+  assert.doesNotMatch(partial, /coderabbit/);
+
+  // A trigger without a recorded head, or a round nobody triggered, can't converge.
+  const noHead = [comment("dev-human", triggerBody(reviewerByName("codex"), { round: 2 }), 0)];
+  assert.match(convergedRefusal(noHead, 2, HEAD), /unrecorded head/);
+  assert.match(convergedRefusal(round2, 3, HEAD), /no trigger comments/);
+
+  // At or past the cap, the next round needs the developer: the refusal says to end
+  // capped, or, if they allowed more rounds, to continue with --override.
+  const roundOne = on("coderabbit", 1, 0, "0000000aaaa");
+  const capRound = [roundOne, on("coderabbit", DEFAULT_ROUND_CAP, 0, "abc1234deadb")];
+  const atCap = convergedRefusal(capRound, DEFAULT_ROUND_CAP, "f5f6ca640fd5b48b");
+  assert.match(atCap, /post "capped"/);
+  assert.match(atCap, new RegExp(`trigger round ${DEFAULT_ROUND_CAP + 1} with --override`));
+  const pastCap = [roundOne, on("coderabbit", DEFAULT_ROUND_CAP + 1, 0, "abc1234deadb")];
+  const beyond = convergedRefusal(pastCap, DEFAULT_ROUND_CAP + 1, "f5f6ca640fd5b48b");
+  assert.match(beyond, new RegExp(`round ${DEFAULT_ROUND_CAP + 1} of its count, at or past the cap`));
+  assert.match(beyond, new RegExp(`trigger round ${DEFAULT_ROUND_CAP + 2} with --override`));
+
+  // The cap counts from the latest new-work round, not from round 1.
+  const newWorkAt = (r) =>
+    comment(
+      "dev-human",
+      triggerBody(reviewerByName("coderabbit"), { round: r, head: "abc1234deadb", newWork: true }),
+      r,
+    );
+  const recount = [roundOne, newWorkAt(DEFAULT_ROUND_CAP), on("claude", DEFAULT_ROUND_CAP + 1, 9, "abc1234deadb")];
+  const second = convergedRefusal(recount, DEFAULT_ROUND_CAP + 1, "f5f6ca640fd5b48b");
+  assert.match(
+    second,
+    new RegExp(`Post "continue" and trigger round ${DEFAULT_ROUND_CAP + 2} to review it`),
+  );
+  assert.doesNotMatch(second, /capped/);
+  assert.equal(countedAt(roundsFrom(recount), DEFAULT_ROUND_CAP + 1), 2);
+  assert.equal(countedAt(roundsFrom(recount), DEFAULT_ROUND_CAP - 1), DEFAULT_ROUND_CAP - 1);
+  assert.equal(countedAt(roundsFrom(recount), 0), 0);
 });

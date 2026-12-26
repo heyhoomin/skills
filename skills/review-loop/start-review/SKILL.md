@@ -5,7 +5,7 @@ description: Start the PR review loop on an open PR. Triggers round 1 (one @-men
 
 # Start the review loop
 
-The loop: each reviewer in the `reviewers` binding (any of CodeRabbit, Claude and Codex) is triggered by an @-mention comment. You then drive the rounds with the [review-round](../review-round/SKILL.md) skill until the loop converges or reaches `round_cap`. The loop's rules live in that skill.
+The loop: each reviewer in the `reviewers` binding (any of CodeRabbit, Claude and Codex) is triggered by an @-mention comment. All of them review round 1; after that CodeRabbit returns only when new work lands (review-round → "Fixes and new work"). You then drive the rounds with the [review-round](../review-round/SKILL.md) skill until the loop converges or reaches `round_cap`. The loop's rules live in that skill.
 
 **Parameters.** This skill reads review-loop's bindings: `reviewers`, `round_cap`. Take them from the Bindings list of the wrapper that loaded this skill, or run `$H config`, which prints them as `skill-solidly/resolved.json` sets them (with the package defaults for anything unset).
 

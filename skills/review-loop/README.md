@@ -31,6 +31,9 @@ The Claude reviewer is a separate package in this repo, [reviewer-claude](../rev
 | `reviewers` | `[claude, codex]` (also `coderabbit`) | which reviewers `trigger` posts for |
 | `claude_reviewer` | `../reviewer-claude` (this repo) | the reusable workflow's prompt |
 | `extra_patterns` | none | review-address-or-punt: the repo's own triage patterns, in `patterns.md`'s format |
+| `followup_filer` | none | review-round and review-address-or-punt: the skill that files a follow-up issue (it should look for a match first and apply a small-chore label when asked); without it, follow-ups go through `issue_tracker` |
+| `micro_criteria` | none | review-address-or-punt: a file saying which deferred nits are small and self-contained enough to file with a small-chore label (`followup.micro`); without it, none are |
+| `merge_skill` | none | review-round step 1: the skill to use when merging the base into the PR branch |
 | `triage_reference` | pstack's `bugbot-triage.md` (a file, pinned) | review-address-or-punt |
 
 `pr-review.mjs` reads them from `<repo root>/skill-solidly/resolved.json` → `bindings["review-loop"]`, where skill-solidly writes every param, defaults included; it keeps no defaults of its own and fails if the file is missing. Its `config` command prints what it sees.

@@ -12,6 +12,9 @@ params:               # the package's signature
   reviewers: { type: "list<enum[claude, codex, coderabbit]>", default: [claude, codex] }
   claude_reviewer: { type: skill, default: "../reviewer-claude" }
   extra_patterns: { type: file, default: null }   # the repo's own triage patterns, read after the package's patterns.md
+  followup_filer: { type: skill, default: null }  # the repo's skill for filing a follow-up issue (dedupes, labels); else issue_tracker
+  micro_criteria: { type: file, default: null }   # which follow-ups get a small-chore label (followup.micro); none = never
+  merge_skill: { type: skill, default: null }     # the repo's skill for merging the base into a PR branch
   triage_reference: { type: file, default: "michael-denyer/pstack-claude/plugins/pstack/skills/poteto-mode/references/bugbot-triage.md#ef14a979d2c0769e98d11ec2d45ac0a41ceaea6c" }
 dependencies:
   gh-pr: ../gh-pr        # GitHub plumbing for scripts/ (same repo, same commit)

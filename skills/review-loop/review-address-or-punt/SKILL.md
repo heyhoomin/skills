@@ -7,7 +7,7 @@ description: The decision worker of the PR review loop. Takes one round's findin
 
 The [review-round](../review-round/SKILL.md) skill collects a round's findings and hands them here. This skill makes the decision for each one and edits the code. review-round then posts the replies, resolves threads, pushes and decides whether there is another round. The PR's threads are the record of every decision; there is no separate ledger.
 
-**Parameters.** `triage_reference` (a file), `extra_patterns` (a file, or none) and `issue_tracker`, from review-loop's bindings: the Bindings list of the wrapper that loaded this skill, or `bindings["review-loop"]` in `skill-solidly/resolved.json`.
+**Parameters.** `triage_reference` (a file), `extra_patterns` (a file, or none), `issue_tracker`, `followup_filer` (a skill, or none) and `micro_criteria` (a file, or none), from review-loop's bindings: the Bindings list of the wrapper that loaded this skill, or `bindings["review-loop"]` in `skill-solidly/resolved.json`.
 
 ## Upstream: the triage reference, wrapped
 
@@ -29,8 +29,13 @@ From review-round:
 - **`decisions`**: the PR body's **Decisions** section, plus any decision table recorded on the linked issue.
 - **`base`**: the PR's base branch, so `git diff --merge-base origin/<base>` is the PR's diff.
 - **`earlier`**: this PR's earlier threads, open and resolved, with the replies already posted.
+- **`capRound`**: true in the cap round, the last round the loop allows (review-round step 10 defines it). No round after it reviews what this one pushes.
+- **`lateRound`**: true from the count's round 3 on (`counted` ≥ 3 in `$H state`), the cap round included. Step 6 defers nits in these rounds.
+- **`fixedOutside`**: true when this round already fixes a blocking finding that isn't in `findings`: a CI failure the PR caused, fixed in review-round step 2, or an escalation the developer's answer turned into a fix (review-round step 5). Step 6 counts it as an addressed blocking finding.
 
 ## For each finding, in this order
+
+**First, check each nit's label.** A "nit" that is a bug, a security or data exposure, data loss, or a broken contract or deploy (and anything else the repo's `## Code Review Rules` in `AGENTS.md` call blocking) is blocking, whatever the reviewer called it. Decide it as blocking. Then decide the blocking findings before the nits: step 6 needs to know whether this round addresses any.
 
 **1. Merge duplicates.** Two reviewers often report one defect. Group findings only when they point at the same defect: the same code, described in different words. Two findings in the same bug class at different places are separate findings, each decided on its own (one missing `await` can be deliberate and the other a bug). Decide each group once and reply on each finding in it. **A defect that two reviewers found independently is presumed real:** don't punt it as `pattern`, `convention` or `style`, or as `by-design` unless the reply quotes the Decisions row that weighed this point. A `false-positive` punt needs the code or the run that disproves it (step 3); `already-settled` and `out-of-scope` still apply.
 
@@ -38,7 +43,7 @@ From review-round:
 
 **3. Real?** Read the code at HEAD, not just the reviewer's excerpt. When a cheap command settles it (run the test the finding says is wrong, or the input it says breaks), run it. A red run confirms the finding only if it fails on the behaviour the finding describes; a failure in unrelated setup confirms nothing. A green run disproves it only if the command checks that exact behaviour: a test that asserts only `toBeDefined()` passes whether the value is right or not. If the concern doesn't hold, the outcome is **punt / false-positive**, and the reply quotes the code or the run that shows it. If it matches a learned pattern (see Upstream above), the outcome is **punt / pattern**, naming the pattern.
 
-**4. In scope?** A real problem this PR didn't introduce or touch is **punt / out-of-scope**. If it's worth doing, file a follow-up per `issue_tracker` (`github`: `gh issue create`; `linear`: whatever Linear tool the session has) and put the issue reference in the reply. With `none`, list it in the reply as a suggested follow-up instead.
+**4. In scope?** A real problem this PR didn't introduce or touch is **punt / out-of-scope**. If it's worth doing, file a follow-up as review-round's "Filing a follow-up" says (`followup_filer` if bound, else per `issue_tracker`) and put the issue reference in the reply. With neither (`issue_tracker: none`), list it in the reply as a suggested follow-up instead.
 
 **5. Against a recorded decision?** Check the finding against `decisions` and the repo's `AGENTS.md` rules.
 
@@ -48,7 +53,9 @@ From review-round:
 
 A blocking correctness or security finding is **never** punted on a decision alone. Either it is wrong (false-positive, with evidence), or it is escalated.
 
-**6. Taste?** A nit you disagree with is **punt / style**. A nit that is right and cheap is addressed.
+**6. Taste?** A nit you disagree with, or one that is right but not worth a change, is **punt / style**. A nit that is right and cheap is addressed, and review-round then reviews the fix in another round.
+
+**Late rounds defer right nits instead of fixing them** when `capRound` is true, or when `lateRound` is true and this round addresses no blocking finding (`fixedOutside` counts). A fixed nit costs a whole review round. Late in a loop those rounds mostly find nits in the last nit fix (observed: a round-4 nit whose fix brought another nit in round 5, and three round-3 nit fixes that brought a blocking finding in round 4). In the cap round no round would review the fix at all. So a right nit that is worth doing is **punt / deferred**, with a `followup`: the issue's title and body, and `micro: true` only where the file bound to `micro_criteria` allows that label and the fix needs no design decision (a nit with more than one reasonable fix is a normal issue; with no `micro_criteria`, `micro` is always false). Don't file it: review-round files it in its step 7, after any escalation is answered in the session (an answer can turn the round into one that fixes a blocking finding). The reply says the nit is right and will be tracked as an issue, to be done later in a PR with its own review. A late round that addresses a blocking finding is reviewed again anyway, so its right, cheap nits are addressed as usual, except in the cap round.
 
 **7. Otherwise, address it, and the whole bug class.**
 
@@ -80,7 +87,9 @@ Return one entry per finding to review-round:
 ```
 
 - `outcome` is `addressed`, `punted` or `escalated`.
-- `category` is set for punts only: `already-settled`, `false-positive`, `pattern`, `out-of-scope`, `by-design`, `convention` or `style`.
+- `category` is set for punts only: `already-settled`, `false-positive`, `pattern`, `out-of-scope`, `by-design`, `convention`, `style` or `deferred` (right, and filed as a follow-up issue instead of fixed, in a late round; step 6).
+- `severity` is the finding's label after the label check above: a nit that the check made blocking is returned as `blocking`. review-round uses it, not the reviewer's label.
+- `followup` is set for `deferred` punts only: `{ title, body, micro }` (step 6).
 - `proof` is set for addressed findings: what you ran to show the defect and its fix, or null.
 - `pattern` is set for `pattern` punts: the pattern's name and which catalogue it came from.
 - `reply` is the thread reply: one to three plain sentences, without `@`-mentions. review-round adds the commit sha to replies for addressed findings once it has pushed.

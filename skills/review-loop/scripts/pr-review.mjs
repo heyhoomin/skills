@@ -13,16 +13,27 @@
 // Usage (all commands print JSON on stdout):
 //   pr-review.mjs config                                the effective bindings (no --pr)
 //   pr-review.mjs state    --pr N                       where the loop stands
-//   pr-review.mjs trigger  --pr N [--round R] [--reviewers a,b] [--no-head-check] [--override]
+//   pr-review.mjs trigger  --pr N [--round R] [--reviewers a,b] [--new-work | --fixes-only]
+//                          [--no-head-check] [--override]
 //                          posts one trigger per reviewer in the `reviewers` binding
-//                          (--reviewers: a subset of it); --round re-triggers the open round; --override (past the cap,
-//                          after a stop summary) only when the developer asked for it
+//                          (--reviewers: a subset of it); --round re-triggers the open round;
+//                          --override (past the cap, after a stop summary) only when the
+//                          developer asked for it.
+//                          A new round is "new work" when a non-merge commit since the newest
+//                          head CodeRabbit was triggered on (or a --fixes-only round's head)
+//                          doesn't start with "review:" (lib.REVIEW_FIX_SUBJECT):
+//                          it restarts the count and triggers every enabled reviewer; otherwise
+//                          first-round-only reviewers (CodeRabbit) sit it out.
+//                          --new-work / --fixes-only overrule that reading.
 //   pr-review.mjs status   --pr N [--round R]           each reviewer's state
 //   pr-review.mjs wait     --pr N [--round R] [--interval S]
 //   pr-review.mjs collect  --pr N [--round R] [--all]     open (or all) threads + review bodies
 //   pr-review.mjs reply    --pr N --to COMMENT_ID (--body T | --body-file F)
 //   pr-review.mjs resolve  --pr N --comment COMMENT_ID
-//   pr-review.mjs summary  --pr N --round R --state S (--body T | --body-file F)
+//   pr-review.mjs summary  --pr N --round R --state S (--body T | --body-file F) [--override]
+//                          refuses "converged" when the PR head moved after the round was
+//                          triggered (an unreviewed push), and "continue" or "converged" while a
+//                          reviewer is rate-limited; --override only when the developer asked
 //   pr-review.mjs result   --pr N --round R --reviewer claude [--since ISO] [--trigger ID]
 //                          its latest result for the round posted after --since: the one naming
 //                          --trigger, or, without it, one from a run started by hand with no trigger
@@ -58,18 +69,24 @@ import {
   claudeFollowUpBody,
   ciSummary,
   claudeReviews,
+  convergedRefusal,
   ensureFooter,
   loopState,
+  rateLimitedRefusal,
+  newWorkPlan,
   parseRound,
   reviewBodies,
   reviewerByName,
+  reviewersFor,
   reviewersNamed,
+  reviewersRefusal,
   roundStatus,
   roundsFrom,
   summaryBody,
   triggerBody,
   triggerRefusal,
 } from "./lib.mjs";
+import { classifyCommits } from "./git-history.mjs";
 
 // ---------------------------------------------------------------------------
 // GitHub plumbing comes from the gh-pr package (same repo, same commit).
@@ -144,14 +161,22 @@ const commands = {
       const local = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
       if (local !== head) {
         throw new Error(
-          `local HEAD ${local.slice(0, 8)} is not the PR head ${head.slice(0, 8)}: push first, so reviewers see what you have`,
+          `local HEAD ${local.slice(0, 8)} is not the PR head ${head.slice(0, 8)}: push first, so reviewers see what you have; if someone else pushed, merge the PR head in (never rebase)`,
         );
       }
     }
     const { issueComments } = fetchEvents(slug, opts.pr);
     const state = loopState(issueComments, { roundCap: config.round_cap });
     const round = opts.round !== undefined ? parseRound(opts.round) : state.nextRound;
-    const refusal = triggerRefusal(state, round, { override: Boolean(opts.override) });
+    const rounds = roundsFrom(issueComments);
+    const { newWork, fixesOnly, newWorkCommits } = detectNewWork(
+      rounds,
+      round,
+      head,
+      pull.base,
+      opts,
+    );
+    const refusal = triggerRefusal(state, round, { override: Boolean(opts.override), newWork });
     if (refusal) throw new Error(refusal);
     // Resolve every name before posting anything, so a typo can't leave the
     // round half-triggered. Only reviewers the consumer enabled may be posted.
@@ -167,10 +192,17 @@ const commands = {
               );
             return r;
           })
-      : enabled;
+      : reviewersFor(round, { newWork, enabled });
+    // A round that becomes new work here starts a count, and new work CodeRabbit
+    // hasn't seen (even in a round already marked) is for it to review: either
+    // way the trigger must bring it in.
+    if (newWork && (newWorkCommits.length > 0 || !rounds.find((r) => r.round === round)?.newWork)) {
+      const bad = reviewersRefusal(reviewers, { newWork, enabled });
+      if (bad) throw new Error(bad);
+    }
     const posted = [];
     for (const reviewer of reviewers) {
-      const body = triggerBody(reviewer, { round, head: head.slice(0, 12) });
+      const body = triggerBody(reviewer, { round, head: head.slice(0, 12), newWork, fixesOnly });
       try {
         const c = sendJson("POST", `repos/${owner}/${repo}/issues/${opts.pr}/comments`, { body });
         posted.push({ reviewer: reviewer.name, commentId: c.id, url: c.html_url });
@@ -184,7 +216,7 @@ const commands = {
         );
       }
     }
-    return { round, head, posted };
+    return { round, head, newWork, newWorkCommits, posted };
   },
 
   result(slug, opts) {
@@ -304,13 +336,50 @@ const commands = {
     return { commentId: c.id, url: c.html_url };
   },
 
-  summary(slug, opts) {
+  summary(slug, opts, config) {
     const { owner, repo } = slug;
-    const body = summaryBody(bodyFrom(opts), { round: parseRound(opts.round), state: opts.state });
+    const round = parseRound(opts.round);
+    const body = summaryBody(bodyFrom(opts), { round, state: opts.state });
+    const limited = rateLimitedRefusal(statusOf(slug, opts.pr, round), opts.state, {
+      override: Boolean(opts.override),
+    });
+    if (limited) throw new Error(limited);
+    if (opts.state === "converged") {
+      // Read the head after the (paginated) event fetch, so a push during it is seen.
+      const { issueComments } = fetchEvents(slug, opts.pr);
+      const head = getJson(`repos/${owner}/${repo}/pulls/${opts.pr}`).head.sha;
+      const refusal = convergedRefusal(issueComments, round, head, {
+        override: Boolean(opts.override),
+        roundCap: config.round_cap,
+      });
+      if (refusal) throw new Error(refusal);
+    }
     const c = sendJson("POST", `repos/${owner}/${repo}/issues/${opts.pr}/comments`, { body });
     return { commentId: c.id, url: c.html_url };
   },
 };
+
+/**
+ * Whether round `round` is new work: any non-merge commit that isn't a review
+ * fix, pushed since the newest head CodeRabbit was triggered on or a
+ * `--fixes-only` round's head (lib.newWorkPlan), leaving out what the base
+ * branch has (a merge of the base). Round 1 starts the count anyway, so it is
+ * never marked.
+ *
+ * A re-trigger of the open round keeps its classification, and on a newer head
+ * reads from the same baseline, so nothing CodeRabbit hasn't seen goes unread.
+ * A round's markers can only add new work, never take it back.
+ */
+function detectNewWork(rounds, round, head, base, opts) {
+  const plan = newWorkPlan(rounds, round, head, {
+    newWork: Boolean(opts["new-work"]),
+    fixesOnly: Boolean(opts["fixes-only"]),
+  });
+  if (!plan.classifyFrom)
+    return { newWork: plan.newWork, fixesOnly: Boolean(plan.fixesOnly), newWorkCommits: [] };
+  const found = classifyCommits(plan.classifyFrom, head, base.ref);
+  return { newWork: plan.already || found.newWork, newWorkCommits: found.newWorkCommits };
+}
 
 /** --trigger as a comment id, or null when absent or empty (a run started by hand). */
 function triggerId(opts) {
