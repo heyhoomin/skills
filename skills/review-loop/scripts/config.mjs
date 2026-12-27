@@ -16,7 +16,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { reviewersNamed } from "./lib.mjs";
+import { firstRoundOnlySet, reviewersNamed } from "./lib.mjs";
 
 export const PACKAGE = "review-loop";
 export const RESOLVED_PATH = "skill-solidly/resolved.json";
@@ -42,7 +42,14 @@ export function configFrom(resolved) {
   if (b === undefined) throw missing(`${RESOLVED_PATH} has no bindings for ${PACKAGE}`);
   if (typeof b !== "object" || b === null || Array.isArray(b))
     throw new Error(`bindings["${PACKAGE}"] must be an object`);
-  for (const param of ["base_branch", "issue_tracker", "round_cap", "reviewers"]) {
+  for (const param of [
+    "base_branch",
+    "issue_tracker",
+    "round_cap",
+    "reviewers",
+    "first_round_only",
+    "defer_nits_from_round",
+  ]) {
     if (!Object.hasOwn(b, param)) throw missing(`bindings["${PACKAGE}"] has no ${param}`);
   }
 
@@ -59,6 +66,12 @@ export function configFrom(resolved) {
   if (reviewersNamed(b.reviewers).length === 0)
     throw new Error("reviewers must name at least one reviewer");
   out.reviewers = [...b.reviewers];
+  firstRoundOnlySet(b.first_round_only); // throws on an unknown name or a non-list
+  out.first_round_only = [...b.first_round_only];
+  if (!Number.isInteger(b.defer_nits_from_round) || b.defer_nits_from_round < 1)
+    throw new Error(
+      `defer_nits_from_round must be a whole number of at least 1, got ${JSON.stringify(b.defer_nits_from_round)}`,
+    );
   return out;
 }
 

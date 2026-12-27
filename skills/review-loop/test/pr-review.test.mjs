@@ -611,6 +611,26 @@ test("CodeRabbit reviews the first round of each count; Claude and Codex review 
   assert.deepEqual(names(reviewersFor(4, { newWork: true })), ["claude", "coderabbit", "codex"]);
 });
 
+test("first_round_only decides who skips the rounds after a count's first", () => {
+  const names = (rs) => rs.map((r) => r.name).sort();
+  // A bigger CodeRabbit plan: everyone reviews every round.
+  assert.deepEqual(names(reviewersFor(2, { firstRoundOnly: [] })), ["claude", "coderabbit", "codex"]);
+  // Or a different reviewer is the once-per-count one.
+  assert.deepEqual(names(reviewersFor(2, { firstRoundOnly: ["codex"] })), ["claude", "coderabbit"]);
+  assert.deepEqual(names(reviewersFor(1, { firstRoundOnly: ["codex"] })), ["claude", "coderabbit", "codex"]);
+  assert.throws(() => reviewersFor(2, { firstRoundOnly: ["bard"] }), /unknown reviewer "bard"/);
+  // With none first-round-only, a new-work round needs no particular reviewer.
+  const only = ["claude", "codex"].map(reviewerByName);
+  assert.equal(reviewersRefusal(only, { newWork: true, firstRoundOnly: [] }), null);
+  assert.match(
+    reviewersRefusal(["claude", "coderabbit"].map(reviewerByName), {
+      newWork: true,
+      firstRoundOnly: ["codex"],
+    }),
+    /must include codex/,
+  );
+});
+
 test("only commits whose subject starts with review: are review fixes", () => {
   assert.deepEqual(
     newWorkSubjects([
@@ -851,6 +871,12 @@ test("newWorkPlan reads from CodeRabbit's head, so re-triggering others can't hi
     head("ccc3333")(trigger("claude", 3, 20)),
   ]);
   assert.deepEqual(newWorkPlan(later, 4, "ddd4444"), { classifyFrom: "abc1234", already: false });
+  // With no first-round-only reviewer, new work is read from the last round's newest trigger.
+  assert.equal(baselineHead(later, []), null);
+  assert.deepEqual(newWorkPlan(later, 4, "ddd4444", { firstRoundOnly: [] }), {
+    classifyFrom: "ccc3333",
+    already: false,
+  });
 });
 
 test("--fixes-only sticks: later rounds read from the overruled round's head", () => {
@@ -1164,6 +1190,27 @@ test("loopState and triggerRefusal honour a round_cap other than the default", (
   assert.equal(triggerRefusal(loopState(two), 3), null);
 });
 
+test("loopState: lateRound starts at the count's round defer_nits_from_round", () => {
+  const t = (round, min, newWork = false) => trigger("codex", round, min, newWork);
+  const sum = (round, min) => comment("dev-human", summaryBody("x", { round, state: "continue" }), min);
+  const upTo = (n) => {
+    const out = [];
+    for (let r = 1; r <= n; r++) out.push(t(r, 2 * r - 2), sum(r, 2 * r - 1));
+    return out;
+  };
+  assert.equal(loopState([]).lateRound, false);
+  assert.equal(loopState(upTo(2)).lateRound, false);
+  assert.equal(loopState(upTo(3)).lateRound, true);
+  assert.equal(loopState(upTo(3)).deferNitsFrom, 3);
+  assert.equal(loopState(upTo(1), { deferNitsFrom: 1 }).lateRound, true);
+  assert.equal(loopState(upTo(4), { deferNitsFrom: 5 }).lateRound, false);
+  assert.equal(loopState(upTo(5), { deferNitsFrom: 5 }).lateRound, true);
+  // New work restarts the count, and with it the late rounds.
+  const restarted = [...upTo(3), t(4, 10, true)];
+  assert.equal(loopState(restarted).counted, 1);
+  assert.equal(loopState(restarted).lateRound, false);
+});
+
 test("reviewersNamed filters the registry in registry order and refuses unknown names", () => {
   assert.deepEqual(
     reviewersNamed(["codex", "claude"]).map((r) => r.name),
@@ -1174,13 +1221,17 @@ test("reviewersNamed filters the registry in registry order and refuses unknown 
   assert.throws(() => reviewersNamed("claude"), /list/);
 });
 
-const full = (extra = {}) => ({ version: 1, bindings: { "review-loop": { ...{ base_branch: "main", issue_tracker: "none", round_cap: 5, reviewers: ["claude", "codex"] }, ...extra } } });
+const full = (extra = {}) => ({ version: 1, bindings: { "review-loop": { ...{ base_branch: "main", issue_tracker: "none", round_cap: 5, reviewers: ["claude", "codex"], first_round_only: ["coderabbit"], defer_nits_from_round: 3 }, ...extra } } });
 
 test("configFrom: no resolved.json, no bindings for this package, or a missing param is an error", () => {
   assert.throws(() => configFrom(null), /no skill-solidly\/resolved\.json.*skill-solidly sync/);
   assert.throws(() => configFrom({ version: 1, bindings: { "reviewer-claude": {} } }), /no bindings for review-loop/);
   const partial = { version: 1, bindings: { "review-loop": { round_cap: 2 } } };
   assert.throws(() => configFrom(partial), /has no base_branch/);
+  const { first_round_only, ...noOnce } = full().bindings["review-loop"];
+  assert.throws(() => configFrom({ version: 1, bindings: { "review-loop": noOnce } }), /has no first_round_only/);
+  const { defer_nits_from_round, ...noDefer } = full().bindings["review-loop"];
+  assert.throws(() => configFrom({ version: 1, bindings: { "review-loop": noDefer } }), /has no defer_nits_from_round/);
 });
 
 test("configFrom: reads the bindings and passes skill params through", () => {
@@ -1190,6 +1241,8 @@ test("configFrom: reads the bindings and passes skill params through", () => {
       issue_tracker: "github",
       round_cap: 3,
       reviewers: ["coderabbit", "claude", "codex"],
+      first_round_only: [],
+      defer_nits_from_round: 5,
       claude_reviewer: { skill: "skill-solidly/packages/heyhoomin-skills/skills/reviewer-claude" },
     }),
   );
@@ -1198,6 +1251,8 @@ test("configFrom: reads the bindings and passes skill params through", () => {
   assert.equal(c.issue_tracker, "github");
   assert.equal(c.round_cap, 3);
   assert.deepEqual(c.reviewers, ["coderabbit", "claude", "codex"]);
+  assert.deepEqual(c.first_round_only, []);
+  assert.equal(c.defer_nits_from_round, 5);
   assert.deepEqual(c.claude_reviewer, { skill: "skill-solidly/packages/heyhoomin-skills/skills/reviewer-claude" });
 });
 
@@ -1209,6 +1264,10 @@ test("configFrom: a malformed binding is an error", () => {
   assert.throws(bad({ reviewers: [] }), /at least one/);
   assert.throws(bad({ issue_tracker: "jira" }), /issue_tracker/);
   assert.throws(bad({ base_branch: "" }), /base_branch/);
+  assert.throws(bad({ first_round_only: ["bard"] }), /unknown reviewer "bard"/);
+  assert.throws(bad({ first_round_only: "coderabbit" }), /first_round_only must be a list/);
+  assert.throws(bad({ defer_nits_from_round: 0 }), /defer_nits_from_round/);
+  assert.throws(bad({ defer_nits_from_round: "3" }), /defer_nits_from_round/);
   assert.throws(() => configFrom({ version: 2, bindings: {} }), /version/);
   assert.throws(() => configFrom([]), /object/);
 });

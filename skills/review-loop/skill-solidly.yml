@@ -10,6 +10,8 @@ params:               # the package's signature
   issue_tracker: { type: "enum[none, github, linear]", default: none }
   round_cap: { type: int, default: 5 }
   reviewers: { type: "list<enum[claude, codex, coderabbit]>", default: [claude, codex] }
+  first_round_only: { type: "list<enum[claude, codex, coderabbit]>", default: [coderabbit] }  # review only the first round of each count; [] = all review every round
+  defer_nits_from_round: { type: int, default: 3 }  # from this round of a count, a round that fixes no blocking finding files its right nits as issues
   claude_reviewer: { type: skill, default: "../reviewer-claude" }
   extra_patterns: { type: file, default: null }   # the repo's own triage patterns, read after the package's patterns.md
   followup_filer: { type: skill, default: null }  # the repo's skill for filing a follow-up issue (dedupes, labels); else issue_tracker

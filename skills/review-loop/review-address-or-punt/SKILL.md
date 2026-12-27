@@ -30,7 +30,7 @@ From review-round:
 - **`base`**: the PR's base branch, so `git diff --merge-base origin/<base>` is the PR's diff.
 - **`earlier`**: this PR's earlier threads, open and resolved, with the replies already posted.
 - **`capRound`**: true in the cap round, the last round the loop allows (review-round step 10 defines it). No round after it reviews what this one pushes.
-- **`lateRound`**: true from the count's round 3 on (`counted` ≥ 3 in `$H state`), the cap round included. Step 6 defers nits in these rounds.
+- **`lateRound`**: true from the count's round `defer_nits_from_round` on (the binding; default 3; `lateRound` in `$H state`), the cap round included. Step 6 defers nits in these rounds.
 - **`fixedOutside`**: true when this round already fixes a blocking finding that isn't in `findings`: a CI failure the PR caused, fixed in review-round step 2, or an escalation the developer's answer turned into a fix (review-round step 5). Step 6 counts it as an addressed blocking finding.
 
 ## For each finding, in this order

@@ -18,6 +18,12 @@
 // comes from the consumer's bindings (config.mjs) and is passed in as `roundCap`.
 export const DEFAULT_ROUND_CAP = 5;
 
+// The defaults for the `first_round_only` and `defer_nits_from_round` params
+// (skill-solidly.yml). The effective values come from the bindings, like
+// `round_cap`'s.
+export const DEFAULT_FIRST_ROUND_ONLY = ["coderabbit"];
+export const DEFAULT_DEFER_NITS_FROM_ROUND = 3;
+
 // A commit subject that marks a review fix (review-round step 6). Every other
 // non-merge commit pushed between rounds is new work: the next round restarts
 // the count (cap and all) and brings back the first-round-only reviewers.
@@ -46,11 +52,11 @@ export const REVIEWERS = [
     isLogin: (login) => login === "coderabbitai[bot]",
     closesOwnThreads: true,
     // Rate-limited per PR author (Essentials: 5 reviews an hour, falling to 1 at
-    // 60 in 7 days), so it reviews only the first round of each count. Its chat
+    // 60 in 7 days), so by default it reviews only the first round of each count
+    // (the `first_round_only` param; a bigger plan can set it to []). Its chat
     // replies to "Fixed in" still check fixes, and resolve its threads, in the
     // rounds between. In the loops this was measured on, its round 2+ finds were 5
     // Minor/nit items, 3 of them in new work pushed mid-loop.
-    firstRoundOnly: true,
     timeoutMinutes: 40,
     // Observed behaviour:
     // - It answers the command with a reply it later edits to "Review finished."
@@ -383,12 +389,26 @@ export function roundsFrom(issueComments) {
 }
 
 /**
+ * The names in a `first_round_only` binding, checked against the registry, as a
+ * Set. Throws on an unknown name, like the `reviewers` binding.
+ */
+export function firstRoundOnlySet(names = DEFAULT_FIRST_ROUND_ONLY) {
+  if (!Array.isArray(names)) throw new Error("first_round_only must be a list of reviewer names");
+  for (const n of names) reviewerByName(n);
+  return new Set(names);
+}
+
+/**
  * The reviewers a round triggers by default: every reviewer in the first round
  * of a count (round 1, or a round with new work), else only those that review
- * every round.
+ * every round (all but `firstRoundOnly`, the `first_round_only` binding).
  */
-export function reviewersFor(round, { newWork = false, enabled = REVIEWERS } = {}) {
-  return round === 1 || newWork ? enabled : enabled.filter((r) => !r.firstRoundOnly);
+export function reviewersFor(
+  round,
+  { newWork = false, enabled = REVIEWERS, firstRoundOnly = DEFAULT_FIRST_ROUND_ONLY } = {},
+) {
+  const once = firstRoundOnlySet(firstRoundOnly);
+  return round === 1 || newWork ? enabled : enabled.filter((r) => !once.has(r.name));
 }
 
 /** The subjects, among commits pushed since the last round, that are new work, not review fixes. */
@@ -408,17 +428,23 @@ export function newWorkCommits(logLines) {
  * isn't a `review:` fix is new work, and `already` says the round is new work
  * whatever they hold.
  *
- * `classifyFrom` is the newest head CodeRabbit (each `firstRoundOnly` reviewer)
- * was triggered on, in this round or an earlier one: what it hasn't seen is
+ * `classifyFrom` is the newest head a first-round-only reviewer (the
+ * `first_round_only` binding, by default CodeRabbit) was triggered on, in this round or an earlier one: what it hasn't seen is
  * what must not slip past it. Taking the newest trigger of any reviewer would
  * let a re-trigger of Claude alone on a newer head hide a feature commit from
  * CodeRabbit for good. A round the agent overruled with `--fixes-only` is a
  * baseline too: everything up to its head was declared fixes, so the next round
  * doesn't read the overruled commit again. `--new-work` and `--fixes-only`
  * decide without git; `--fixes-only` can't un-mark a round already posted as
- * new work.
+ * new work. With no first-round-only reviewer, new work is read from the last
+ * round's newest trigger: it still restarts the count (the cap, late rounds).
  */
-export function newWorkPlan(rounds, round, head, { newWork = false, fixesOnly = false } = {}) {
+export function newWorkPlan(
+  rounds,
+  round,
+  head,
+  { newWork = false, fixesOnly = false, firstRoundOnly = DEFAULT_FIRST_ROUND_ONLY } = {},
+) {
   if (newWork && fixesOnly) throw new Error("give --new-work or --fixes-only, not both");
   const existing = rounds.find((r) => r.round === round);
   const already = Boolean(existing?.newWork);
@@ -431,7 +457,7 @@ export function newWorkPlan(rounds, round, head, { newWork = false, fixesOnly = 
   if (fixesOnly) return { newWork: false, fixesOnly: true };
   const upTo = rounds.filter((r) => r.round <= round);
   if (upTo.length === 0) return { newWork: false };
-  const from = baselineHead(upTo) ?? previousHead(upTo.at(-1));
+  const from = baselineHead(upTo, firstRoundOnly) ?? previousHead(upTo.at(-1));
   if (!from) {
     if (existing) return { newWork: already };
     throw new Error(
@@ -443,11 +469,12 @@ export function newWorkPlan(rounds, round, head, { newWork = false, fixesOnly = 
 }
 
 /**
- * The newest head in `rounds` that new work is read from: one a `firstRoundOnly`
- * reviewer was triggered on, or any trigger of a round overruled as fixes only.
+ * The newest head in `rounds` that new work is read from: one a first-round-only
+ * reviewer (`firstRoundOnly`) was triggered on, or any trigger of a round
+ * overruled as fixes only.
  */
-export function baselineHead(rounds) {
-  const names = new Set(REVIEWERS.filter((r) => r.firstRoundOnly).map((r) => r.name));
+export function baselineHead(rounds, firstRoundOnly = DEFAULT_FIRST_ROUND_ONLY) {
+  const names = firstRoundOnlySet(firstRoundOnly);
   return (
     rounds
       .flatMap((r) => Object.entries(r.triggers).map(([name, t]) => ({ name, t, r })))
@@ -490,9 +517,14 @@ export function newWorkLogArgs(prevHead, head, baseSha) {
  * Why a new round's reviewer list can't be used, or null. A new-work round
  * starts a count, so it must include the enabled first-round-only reviewers.
  */
-export function reviewersRefusal(reviewers, { newWork = false, enabled = REVIEWERS } = {}) {
+export function reviewersRefusal(
+  reviewers,
+  { newWork = false, enabled = REVIEWERS, firstRoundOnly = DEFAULT_FIRST_ROUND_ONLY } = {},
+) {
   if (!newWork) return null;
-  const missing = enabled.filter((r) => r.firstRoundOnly && !reviewers.includes(r));
+  const once = firstRoundOnlySet(firstRoundOnly);
+  const named = new Set(reviewers.map((r) => r.name));
+  const missing = enabled.filter((r) => once.has(r.name) && !named.has(r.name));
   if (missing.length === 0) return null;
   return `this round is new work, so it restarts the count and must include ${missing.map((r) => r.name).join(", ")}; pass --fixes-only if the new-work commits are really review fixes`;
 }
@@ -520,9 +552,14 @@ export function countedAt(rounds, round) {
  * Where the loop stands: the round it is in, whether that round was summarized,
  * and whether a new round may start. The cap counts rounds triggered since the
  * count last started: round 1, or the latest round triggered with new work.
- * `roundCap` is the `round_cap` binding.
+ * `roundCap` is the `round_cap` binding. `lateRound` says the round defers its
+ * right nits unless it fixes a blocking finding (review-address-or-punt step 6):
+ * from the count's round `deferNitsFrom` (the `defer_nits_from_round` binding) on.
  */
-export function loopState(issueComments, { roundCap = DEFAULT_ROUND_CAP } = {}) {
+export function loopState(
+  issueComments,
+  { roundCap = DEFAULT_ROUND_CAP, deferNitsFrom = DEFAULT_DEFER_NITS_FROM_ROUND } = {},
+) {
   const rounds = roundsFrom(issueComments);
   const round = rounds.at(-1)?.round ?? 0;
   const counted = countedAt(rounds, round);
@@ -542,6 +579,8 @@ export function loopState(issueComments, { roundCap = DEFAULT_ROUND_CAP } = {}) 
     mayStartNextRound: !stopped && counted < roundCap && (round === 0 || Boolean(summary)),
     capReached: counted >= roundCap,
     cap: roundCap,
+    lateRound: round > 0 && counted >= deferNitsFrom,
+    deferNitsFrom,
   };
 }
 
@@ -622,9 +661,9 @@ export function convergedRefusal(issueComments, round, prHead, { override = fals
 /**
  * Why `summary` must not record `state` for a round whose reviewer status is
  * `status` (roundStatus), or null when it may. A rate-limited reviewer reviewed
- * nothing, so neither "continue" nor "converged" may pass over it: CodeRabbit
- * reviews only the first round of a count, and the next round wouldn't bring
- * it back. Re-trigger it once the limit frees up. "capped" and
+ * nothing, so neither "continue" nor "converged" may pass over it: a
+ * first-round-only reviewer (by default CodeRabbit) reviews only the first round
+ * of a count, and the next round wouldn't bring it back. Re-trigger it once the limit frees up. "capped" and
  * "needs-developer" stop the loop and stay allowed.
  *
  * A timeout doesn't hold the round, CodeRabbit's included: a push after its

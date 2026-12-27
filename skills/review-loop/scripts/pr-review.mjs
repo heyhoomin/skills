@@ -148,7 +148,7 @@ const commands = {
   state(slug, opts, config) {
     const { issueComments } = fetchEvents(slug, opts.pr);
     return {
-      ...loopState(issueComments, { roundCap: config.round_cap }),
+      ...loopState(issueComments, loopOpts(config)),
       rounds: roundsFrom(issueComments),
     };
   },
@@ -166,15 +166,16 @@ const commands = {
       }
     }
     const { issueComments } = fetchEvents(slug, opts.pr);
-    const state = loopState(issueComments, { roundCap: config.round_cap });
+    const state = loopState(issueComments, loopOpts(config));
     const round = opts.round !== undefined ? parseRound(opts.round) : state.nextRound;
     const rounds = roundsFrom(issueComments);
+    const firstRoundOnly = config.first_round_only;
     const { newWork, fixesOnly, newWorkCommits } = detectNewWork(
       rounds,
       round,
       head,
       pull.base,
-      opts,
+      { ...opts, firstRoundOnly },
     );
     const refusal = triggerRefusal(state, round, { override: Boolean(opts.override), newWork });
     if (refusal) throw new Error(refusal);
@@ -192,12 +193,12 @@ const commands = {
               );
             return r;
           })
-      : reviewersFor(round, { newWork, enabled });
+      : reviewersFor(round, { newWork, enabled, firstRoundOnly });
     // A round that becomes new work here starts a count, and new work CodeRabbit
     // hasn't seen (even in a round already marked) is for it to review: either
     // way the trigger must bring it in.
     if (newWork && (newWorkCommits.length > 0 || !rounds.find((r) => r.round === round)?.newWork)) {
-      const bad = reviewersRefusal(reviewers, { newWork, enabled });
+      const bad = reviewersRefusal(reviewers, { newWork, enabled, firstRoundOnly });
       if (bad) throw new Error(bad);
     }
     const posted = [];
@@ -374,11 +375,17 @@ function detectNewWork(rounds, round, head, base, opts) {
   const plan = newWorkPlan(rounds, round, head, {
     newWork: Boolean(opts["new-work"]),
     fixesOnly: Boolean(opts["fixes-only"]),
+    firstRoundOnly: opts.firstRoundOnly,
   });
   if (!plan.classifyFrom)
     return { newWork: plan.newWork, fixesOnly: Boolean(plan.fixesOnly), newWorkCommits: [] };
   const found = classifyCommits(plan.classifyFrom, head, base.ref);
   return { newWork: plan.already || found.newWork, newWorkCommits: found.newWorkCommits };
+}
+
+/** loopState's options from the bindings. */
+function loopOpts(config) {
+  return { roundCap: config.round_cap, deferNitsFrom: config.defer_nits_from_round };
 }
 
 /** --trigger as a comment id, or null when absent or empty (a run started by hand). */

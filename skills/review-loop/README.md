@@ -29,6 +29,8 @@ The Claude reviewer is a separate package in this repo, [reviewer-claude](../rev
 | `issue_tracker` | `none` (also `github`, `linear`) | filing follow-ups for out-of-scope findings |
 | `round_cap` | `5` | `pr-review.mjs trigger` and `state`, review-round |
 | `reviewers` | `[claude, codex]` (also `coderabbit`) | which reviewers `trigger` posts for |
+| `first_round_only` | `[coderabbit]` | which reviewers review only the first round of each count (round 1, and any round with new work); the rest review every round. CodeRabbit's lower plans rate-limit it per PR author; on a bigger plan, set `[]` |
+| `defer_nits_from_round` | `3` | from this round of a count on, a round that fixes no blocking finding files its right nits as follow-up issues instead of fixing them (`lateRound` in `pr-review.mjs state`). The cap round always does. Set `1` to defer from the start, or `round_cap` to defer only in the cap round |
 | `claude_reviewer` | `../reviewer-claude` (this repo) | the reusable workflow's prompt |
 | `extra_patterns` | none | review-address-or-punt: the repo's own triage patterns, in `patterns.md`'s format |
 | `followup_filer` | none | review-round and review-address-or-punt: the skill that files a follow-up issue (it should look for a match first and apply a small-chore label when asked); without it, follow-ups go through `issue_tracker` |
