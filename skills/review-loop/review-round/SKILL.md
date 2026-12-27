@@ -34,7 +34,7 @@ Every reviewer is triggered the same way, by an @-mention comment the filing age
 | | CodeRabbit | Claude | Codex (GPT) |
 |---|---|---|---|
 | **Reviews** | by default, the first round of each count: round 1, and any round with new work (see "Fixes and new work") | every round | every round |
-| **Trigger** | `@coderabbitai review` | `@claude /pr-review` → the consumer's Claude review workflow (`templates/consumer-claude-review.yml`) → the skill bound to `claude_reviewer` | `@codex review` |
+| **Trigger** | `@coderabbitai review` | `@claude /pr-review` → the consumer's Claude review workflow (`templates/consumer-claude-review.yml`, which runs the job skill-solidly vendors from `workflows/claude-review.yml`) → the skill bound to `claude_reviewer` | `@codex review` |
 | **Posts as** | `coderabbitai[bot]` | `github-actions[bot]` or `claude[bot]` (findings carry a `pr-review-finding` marker) | a bot whose login names Codex, e.g. `chatgpt-codex-connector[bot]` |
 | **Done when** | its reply says "Review finished", it posts a review of the triggered head with a body, or its summary comment leaves "review in progress" and names the triggered head as the commit it covered. A rate-limit notice (reply or summary) is `rate-limited`, never done (step 1) | it posts its `pr-review-result` marker for the round | it posts a review or a comment, reacts 👍 (no findings), or its "Codex Review Summary" comment leaves "🔄 Running" |
 | **Timeout** | 40 min | 45 min | 30 min |

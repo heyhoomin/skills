@@ -19,7 +19,8 @@ The Claude reviewer is a separate package in this repo, [reviewer-claude](../rev
 | `scripts/pr-review.mjs` | The helper (`$H` in the skills): every GitHub read and write the loop makes, through the [gh-pr](../gh-pr/) package (a dependency, same repo and commit). |
 | `scripts/lib.mjs` | The loop's pure logic: markers, rounds, per-reviewer done detection, CI summary, what the Claude reviewer may post. |
 | `scripts/config.mjs` | Reads the consumer's bindings from `skill-solidly/resolved.json`. |
-| `templates/consumer-claude-review.yml` | The workflow a consumer copies to call the repo's reusable reviewer workflow (`.github/workflows/claude-review.yml`). |
+| `workflows/claude-review.yml` | The Claude reviewer job, as a reusable workflow that skill-solidly vendors into the consumer (`workflows: claude-review` in this package's manifest). |
+| `templates/consumer-claude-review.yml` | The small workflow a consumer copies to start that job on `@claude /pr-review` and by hand. |
 
 ## Params
 
@@ -44,7 +45,11 @@ The Claude reviewer is a separate package in this repo, [reviewer-claude](../rev
 
 1. Add the package with skill-solidly (`dependencies: { review-loop: heyhoomin/skills/skills/review-loop#<ref> }`) and enable the entry points you want, then commit what `skill-solidly sync` writes.
 2. Add a `## Code Review Rules` section to your root `AGENTS.md`: what blocks and what is a nit in this repo. Every reviewer reads it.
-3. For Claude: copy `templates/consumer-claude-review.yml` to `.github/workflows/`, pin `@<sha>` to the heyhoomin/skills commit in your `resolved.json`, and add the `CLAUDE_CODE_OAUTH_TOKEN` secret. If you have a general `@claude` workflow, make it skip comments starting with `@claude /pr-review`.
+3. For Claude:
+   - vendor the reviewer job: add `workflows: { review-loop:claude-review: .github/workflows/review-loop-claude-review.yml }` to your `skill-solidly.yml` and run `skill-solidly sync`. It writes the job from this package's template at the commit you pin, so it runs from your own repo: no cross-repo `uses:`, no Actions allow-list entry, and a pin bump shows the job's real diff;
+   - copy `templates/consumer-claude-review.yml` to `.github/workflows/`, and add the `CLAUDE_CODE_OAUTH_TOKEN` secret.
+
+   A GitHub App token can't push changes under `.github/workflows/`, so push pin bumps that change the vendored job from a session or by hand. If you have a general `@claude` workflow, make it skip comments starting with `@claude /pr-review`.
 4. For Codex and CodeRabbit: install their GitHub apps. CodeRabbit ignores comments from bots, so the loop must run from a session that posts as a person.
 5. The agent needs `gh` authenticated as the developer, with access to the repo's PRs, issues and checks.
 

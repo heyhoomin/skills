@@ -1,10 +1,16 @@
 name: Claude PR Review
 
-# The Claude reviewer in the PR review loop, as a reusable workflow. A consumer
-# repo calls it from a small workflow of its own (skills/review-loop/templates/consumer-claude-review.yml)
-# when a PR comment starts with `@claude /pr-review`, which the agent that filed
-# the PR posts once per round (`pr-review.mjs trigger`), or by hand through
-# workflow_dispatch. Never on every push: one review per round is the point.
+# The Claude reviewer in the PR review loop, as a reusable workflow that
+# skill-solidly vendors into the consumer repo: review-loop's
+# `workflows: claude-review`, mapped in the consumer's skill-solidly.yml to a
+# file under .github/workflows/. `skill-solidly sync` renders this template
+# there, filling each skill-solidly placeholder from resolved.json, so
+# the job runs entirely from the consumer's own repo: no cross-repo `uses:`.
+# The consumer's small caller (templates/consumer-claude-review.yml) runs it
+# with `uses: ./.github/workflows/<file>` when a PR comment starts with
+# `@claude /pr-review`, which the agent that filed the PR posts once per round
+# (`pr-review.mjs trigger`), or by hand through workflow_dispatch. Never on
+# every push: one review per round is the point.
 #
 # The reviewer is the skill bound to review-loop's `claude_reviewer` param
 # (by default reviewer-claude, in this repo). It reads the PR, closes its own
@@ -15,8 +21,9 @@ name: Claude PR Review
 # Everything this job runs comes from the consumer's own trusted revision (a
 # reusable workflow checks out the calling repository by default: its default
 # branch for a comment, the chosen branch for a manual run): review-loop's
-# helper scripts, the reviewer skill and its code review skill, all checked
-# out by skill-solidly, and skill-solidly/resolved.json, which says where they are.
+# helper scripts, the reviewer skill and its code review skill, at the paths
+# skill-solidly rendered into this file, fetched at the commits the consumer's
+# gitlinks record.
 
 on:
   workflow_call:
@@ -76,8 +83,8 @@ jobs:
       statuses: read # ...including commit statuses
       id-token: write # comment runs: exchange for the Claude app's token
     env:
-      # HELPER (review-loop's scripts/) is set once skill-solidly has fetched the packages.
-      HELPER: ""
+      # review-loop's scripts/, as skill-solidly resolved it for this repo.
+      HELPER: "{{skill-solidly path review-loop}}/scripts"
 
     steps:
       # Only someone who can push may start a review. Checked against the
@@ -154,36 +161,32 @@ jobs:
             console.log(`round=${m.round}`);
           ' >> "$GITHUB_OUTPUT"
 
-      # skill-solidly fetches exactly the repos resolved.json records (not every
-      # submodule) and puts its CLI on PATH. No check here: a review should
-      # still run on a repo whose skill setup has drifted.
+      # Exactly the repos resolved.json records (not every submodule), at the
+      # commits the gitlinks record: what `skill-solidly sync --frozen` does.
+      # No `check` here: a review should still run on a repo whose skill setup
+      # has drifted. Public package repos only: the checkout keeps no token.
       - name: Fetch the agent-skill packages
-        uses: heyhoomin/skill-solidly@8484ccb0a29177f5adbf96448d1bdab3bdc90b06
-        with:
-          check: "false"
+        run: git submodule update --init --depth 1 -- {{skill-solidly checkouts}}
 
       - name: Find the review loop's helper
-        run: |
-          loop=$(skill-solidly path review-loop)
-          case "$loop" in (*[!A-Za-z0-9._/-]*|/*|*..*) echo "::error::unsafe review-loop path: $loop"; exit 1;; esac
-          test -f "$loop/scripts/pr-review.mjs" || { echo "::error::$loop/scripts/pr-review.mjs is missing"; exit 1; }
-          echo "HELPER=$loop/scripts" >> "$GITHUB_ENV"
+        run: test -f "$HELPER/pr-review.mjs" || { echo "::error::$HELPER/pr-review.mjs is missing"; exit 1; }
 
       # The reviewer skill (claude_reviewer) and the skill it wraps (code_review),
       # as resolved.json binds them. A missing code review skill doesn't stop the review:
       # the reviewer skill runs its own subagents without it.
       - name: Read the reviewer's bindings
         id: bindings
-        run: |
-          safe() { case "$1" in (*[!A-Za-z0-9._/-]*|/*|*..*) return 1;; esac; }
-          reviewer=$(skill-solidly bindings review-loop claude_reviewer)
-          safe "$reviewer" && test -f "$reviewer/SKILL.md" || { echo "::error::claude_reviewer ($reviewer) has no SKILL.md"; exit 1; }
+        env:
+          REVIEWER: "{{skill-solidly binding review-loop claude_reviewer}}"
           # The default reviewer's own code review skill; another reviewer may have none.
-          code_review=$(skill-solidly bindings reviewer-claude code_review 2>/dev/null || true)
-          if [ -n "$code_review" ] && safe "$code_review" && [ -f "$code_review/SKILL.md" ]; then :; else
+          CODE_REVIEW: "{{skill-solidly binding? reviewer-claude code_review}}"
+        run: |
+          test -f "$REVIEWER/SKILL.md" || { echo "::error::claude_reviewer ($REVIEWER) has no SKILL.md"; exit 1; }
+          code_review="$CODE_REVIEW"
+          if [ -z "$code_review" ] || [ ! -f "$code_review/SKILL.md" ]; then
             echo "::warning::code_review (${code_review:-none}) is not checked out; the review runs without it"; code_review=""
           fi
-          { echo "reviewer=$reviewer"; echo "code_review=$code_review"; } >> "$GITHUB_OUTPUT"
+          { echo "reviewer=$REVIEWER"; echo "code_review=$code_review"; } >> "$GITHUB_OUTPUT"
 
       - name: Checkout the PR head as data, under pr/
         uses: actions/checkout@v5

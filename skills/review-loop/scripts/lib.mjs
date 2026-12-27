@@ -146,7 +146,7 @@ export const REVIEWERS = [
     name: "claude",
     label: "Claude",
     trigger: "@claude /pr-review",
-    // The reviewer workflow (review-loop's .github/workflows/claude-review.yml)
+    // The reviewer workflow (review-loop's workflows/claude-review.yml, vendored)
     // posts with the token claude-code-action hands it: the Claude GitHub App's
     // (claude[bot]) or the workflow's own (github-actions[bot]); its failure
     // step posts as github-actions[bot]. github-actions[bot] is shared with

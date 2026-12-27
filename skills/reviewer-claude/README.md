@@ -6,7 +6,7 @@ A [skill-solidly](https://github.com/heyhoomin/skill-solidly) package in [heyhoo
 
 ## How it runs
 
-The repo's reusable workflow (`.github/workflows/claude-review.yml`) starts it when a PR comment starts with `@claude /pr-review`. The workflow's prompt gives it its run inputs: repository, PR number, round, trigger comment id, the helper command and the path bound to `code_review`. The contract is at the top of [`SKILL.md`](SKILL.md).
+review-loop's reviewer job (`skills/review-loop/workflows/claude-review.yml`, which skill-solidly vendors into the consumer repo) starts it when a PR comment starts with `@claude /pr-review`. The workflow's prompt gives it its run inputs: repository, PR number, round, trigger comment id, the helper command and the path bound to `code_review`. The contract is at the top of [`SKILL.md`](SKILL.md).
 
 ## Params
 
