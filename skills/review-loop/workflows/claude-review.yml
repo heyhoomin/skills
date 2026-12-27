@@ -1,4 +1,4 @@
-name: Claude PR Review
+name: Claude PR Review (reviewer job)
 
 # The Claude reviewer in the PR review loop, as a reusable workflow that
 # skill-solidly vendors into the consumer repo: review-loop's
