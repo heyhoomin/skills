@@ -198,7 +198,7 @@ jobs:
 
       # Claude Code loads a CLAUDE.md as instructions when it reads a file
       # beside it, so a PR could otherwise instruct its own reviewer. Their
-      # changes still show in `git -C pr diff`, as data; the rules come from
+      # changes still show in the helper's `git diff`, as data; the rules come from
       # the trusted root copies. Dropped after a full fetch, not with the
       # checkout's sparse-checkout option: that makes a blobless clone, and
       # with no credentials git can't fetch the older blobs a diff needs.
@@ -223,9 +223,14 @@ jobs:
           echo "extra=$extra" >> "$GITHUB_OUTPUT"
           # Read-only tools, and GitHub only through the helper's read commands
           # and its claude-* commands (see the comment on claude_args below).
+          # git only through the helper's `git` command, never as raw
+          # `git -C pr ...`: git log, show and diff take --output=<file>, which
+          # would let a PR's commit message overwrite the trusted helper or
+          # pr/.git/config. The helper checks every option against an
+          # allow-list (lib.mjs reviewerGitRefusal).
           h="node $HELPER/pr-review.mjs"
-          allowed="Read,Glob,Grep,Agent,Bash(git -C pr diff:*),Bash(git -C pr log:*),Bash(git -C pr show:*),Bash(git -C pr merge-base:*),Bash(git -C pr rev-parse:*)"
-          for cmd in info state collect claude-review claude-reply; do allowed="$allowed,Bash($h $cmd:*)"; done
+          allowed="Read,Glob,Grep,Agent"
+          for cmd in git info state collect claude-review claude-reply; do allowed="$allowed,Bash($h $cmd:*)"; done
           echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
 
       - name: Run the Claude reviewer
@@ -257,10 +262,12 @@ jobs:
             Trigger comment id: ${{ steps.trigger.outputs.id || 'none (run by hand)' }}
             Helper command: node ${{ env.HELPER }}/pr-review.mjs
             Code review skill: ${{ steps.bindings.outputs.code_review || 'none (not checked out)' }}
-            The PR's code is checked out under pr/ with full history: run git as
-            `git -C pr ...` and read its files under pr/. Never run anything from pr/.
-          # Read-only tools, and GitHub only through pr-review.mjs's read
-          # commands and its claude-* commands, which post COMMENT reviews and
+            The PR's code is checked out under pr/ with full history: run git on it as
+            `node ${{ env.HELPER }}/pr-review.mjs git <log|show|diff|merge-base|rev-parse> ...`
+            (it runs in pr/ and refuses options that aren't read-only), and read its
+            files under pr/. Never run anything from pr/.
+          # Read-only tools, git only through pr-review.mjs's checked `git`
+          # command, and GitHub only through its read commands and its claude-* commands, which post COMMENT reviews and
           # reply only in Claude's own threads (lib.mjs checkClaudeReview,
           # assertClaudeThread). Resolving a thread needs more than this
           # token's pull-requests: write, so the filing agent resolves them.

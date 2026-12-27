@@ -39,3 +39,12 @@ test("the consumer's caller runs the vendored copy from its own repo", () => {
   assert.match(caller, /review-loop:claude-review: \.github\/workflows\/review-loop-claude-review\.yml/);
   assert.doesNotMatch(caller, /uses: heyhoomin\//);
 });
+
+test("the reviewer gets git only through the helper's checked command", () => {
+  const allowed = template.match(/allowed="([^"]*)"/)[1];
+  assert.equal(allowed, "Read,Glob,Grep,Agent");
+  assert.match(template, /for cmd in git info state collect claude-review claude-reply; do/);
+  // Raw `git -C pr log|show|diff` would accept --output=<file>.
+  assert.doesNotMatch(template, /Bash\(git /);
+  assert.doesNotMatch(read("../reviewer-claude/SKILL.md"), /git -C pr/);
+});

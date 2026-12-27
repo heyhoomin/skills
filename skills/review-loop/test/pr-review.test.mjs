@@ -38,6 +38,7 @@ import {
   reviewerByName,
   reviewerForComment,
   reviewerForLogin,
+  reviewerGitRefusal,
   reviewersFor,
   reviewersNamed,
   reviewersRefusal,
@@ -1372,4 +1373,50 @@ test("convergedRefusal: converged only when every reviewer of the round saw the 
   assert.equal(countedAt(roundsFrom(recount), DEFAULT_ROUND_CAP + 1), 2);
   assert.equal(countedAt(roundsFrom(recount), DEFAULT_ROUND_CAP - 1), DEFAULT_ROUND_CAP - 1);
   assert.equal(countedAt(roundsFrom(recount), 0), 0);
+});
+
+test("reviewer git: read-only options run; anything that can write is refused", () => {
+  for (const [sub, args] of [
+    ["diff", ["origin/main...HEAD"]],
+    ["diff", ["--stat", "abc123..HEAD", "--", "scripts/x.mjs"]],
+    ["log", ["--merges", "--format=%H", "abc..HEAD"]],
+    ["log", ["-p", "--first-parent", "--no-merges", "-n", "5", "abc..HEAD"]],
+    ["show", ["--remerge-diff", "abc"]],
+    ["show", ["HEAD:AGENTS.md"]],
+    ["merge-base", ["--is-ancestor", "abc^2", "origin/main"]],
+    ["rev-parse", ["--short=12", "HEAD"]],
+  ]) {
+    assert.equal(reviewerGitRefusal(sub, args), null, `${sub} ${args.join(" ")}`);
+  }
+  for (const [sub, args] of [
+    ["log", ["--output=../trusted/pr-review.mjs", "HEAD"]],
+    ["show", ["--output", ".git/config", "HEAD"]],
+    ["diff", ["--no-index", "../a", "../b"]],
+    ["diff", ["--ext-diff"]],
+    ["log", ["--", "-x"]],
+    ["log", ["-c", "core.pager=sh"]],
+    ["status", []],
+    ["config", ["--list"]],
+    [undefined, []],
+  ]) {
+    assert.ok(reviewerGitRefusal(sub, args), `${sub} ${args.join(" ")} should be refused`);
+  }
+});
+
+test("reviewer git: the helper runs in pr/ and never writes a file with --output", () => {
+  const dir = mkdtempSync(join(tmpdir(), "reviewer-git-"));
+  try {
+    const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+    git("init", "-q", "pr");
+    git("-C", "pr", "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "payload");
+    const helper = join(dirname(fileURLToPath(import.meta.url)), "../scripts/pr-review.mjs");
+    const run = (...args) =>
+      execFileSync(process.execPath, [helper, "git", ...args], { cwd: dir, encoding: "utf8", stdio: "pipe" });
+    assert.equal(run("log", "-1", "--format=%B", "HEAD").trim(), "payload");
+    const target = join(dir, "written.mjs");
+    assert.throws(() => run("show", "-s", "--format=%B", `--output=${target}`, "HEAD"), /read-only list/);
+    assert.throws(() => readFileSync(target), /ENOENT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
