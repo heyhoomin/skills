@@ -75,7 +75,7 @@ Read the finder's `SKILL.md` (the **Finder skill** input) and follow it, with th
 | **Code review skill** | your **Code review skill** input |
 | **Unattended** | yes |
 
-You run the finder's steps yourself, in this context: its subagents are yours. Then, from the findings it returns, drop every one already raised: step 1's threads, open or resolved, by any reviewer, unless the code at HEAD shows the defect again.
+You run the finder's steps yourself, in this context: its subagents are yours. Then, from the findings it returns, drop every one already raised: step 1's threads, open or resolved, by any reviewer. The only exception is the one under "Never repeat a finding": a defect that was fixed and a later commit brought back, which you can show by citing the fix and the commit that undid it. A defect still at HEAD because it was never fixed, or was punted, stays dropped: step 2 handles those threads.
 
 ### 4. Post one review
 
