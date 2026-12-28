@@ -37,6 +37,12 @@
 //   pr-review.mjs result   --pr N --round R --reviewer claude [--since ISO] [--trigger ID]
 //                          its latest result for the round posted after --since: the one naming
 //                          --trigger, or, without it, one from a run started by hand with no trigger
+//   pr-review.mjs stats    (--prs 3,6,7 | --last N | both)  read-only, no --pr: across those PRs, how
+//                          each loop ended and the rounds converged loops took; per reviewer, its
+//                          results (done, timeout, rate-limited, failed, …), minutes to done, and
+//                          findings by its own label, by round and by the filing agent's reply
+//                          (lib.loopStats). --last: the N most recent PRs with a trigger marker,
+//                          among the 100 most recent PRs. Posts nothing.
 //
 // The Claude reviewer in CI (the skill bound to `claude_reviewer`) may run
 // only these, and has no other GitHub access:
@@ -81,6 +87,7 @@ import {
   convergedRefusal,
   ensureFooter,
   loopState,
+  loopStats,
   rateLimitedRefusal,
   newWorkPlan,
   parseArgs,
@@ -123,9 +130,9 @@ function fetchEvents({ owner, repo }, pr) {
   };
 }
 
-function reactionsFor({ owner, repo }, round) {
+function reactionsFor({ owner, repo }, ...rounds) {
   const out = {};
-  for (const t of Object.values(round.triggers)) {
+  for (const t of rounds.flatMap((r) => Object.values(r.triggers))) {
     out[t.id] = getAll(`repos/${owner}/${repo}/issues/comments/${t.id}/reactions`);
   }
   return out;
@@ -245,6 +252,25 @@ const commands = {
       throw new Error(`--since must be an ISO time, got ${createdAt}`);
     const since = { id: triggerId(opts), round, createdAt, head: null };
     return { reviewer: reviewer.name, round, ...reviewer.classify(since, events) };
+  },
+
+  stats(slug, opts, config) {
+    // Each PR's reads fail on their own: loopStats lists a PR that carries an
+    // error under `unreadable` and keeps the others.
+    const prs = statsPrs(slug, opts).map(({ number, events, error }) => {
+      if (error) return { number, error };
+      try {
+        return {
+          number,
+          ...events,
+          reviewComments: getAll(`repos/${slug.owner}/${slug.repo}/pulls/${number}/comments`),
+          reactionsByTrigger: reactionsFor(slug, ...roundsFrom(events.issueComments)),
+        };
+      } catch (e) {
+        return { number, error: e.message };
+      }
+    });
+    return loopStats(prs, loopOpts(config));
   },
 
   status(slug, opts) {
@@ -397,6 +423,52 @@ function detectNewWork(rounds, round, head, base, opts) {
   return { newWork: plan.already || found.newWork, newWorkCommits: found.newWorkCommits };
 }
 
+/**
+ * The PRs `stats` reads, with their events: --prs's, then --last N's (the most
+ * recent PRs with a trigger marker, among the 100 most recent, not counting
+ * --prs's), each once.
+ */
+function statsPrs(slug, opts) {
+  const wanted =
+    opts.prs === undefined ? [] : String(opts.prs).split(",").map((n) => wholeNumber(n.trim(), "--prs"));
+  const last = opts.last === undefined ? 0 : wholeNumber(opts.last, "--last");
+  if (wanted.length === 0 && last === 0) throw new Error("give --prs 3,6,7 and/or --last N");
+  const fetchOne = (number) => {
+    try {
+      return { number, events: fetchEvents(slug, number) };
+    } catch (e) {
+      return { number, error: e.message };
+    }
+  };
+  const out = [...new Set(wanted)].map(fetchOne);
+  if (last === 0) return out;
+  const recent = getJson(
+    `repos/${slug.owner}/${slug.repo}/pulls?state=all&sort=created&direction=desc&per_page=100`,
+  );
+  let found = 0;
+  for (const p of recent) {
+    if (found >= last) break;
+    if (out.some((o) => o.number === p.number)) continue;
+    const one = fetchOne(p.number);
+    // A PR that can't be read may or may not have a loop: list it, but don't count it toward N.
+    if (one.error) {
+      out.push(one);
+      continue;
+    }
+    if (roundsFrom(one.events.issueComments).length === 0) continue;
+    out.push(one);
+    found++;
+  }
+  return out;
+}
+
+function wholeNumber(value, flag) {
+  const n = typeof value === "string" && value !== "" ? Number(value) : NaN;
+  if (!Number.isInteger(n) || n < 1)
+    throw new Error(`${flag} takes whole numbers of at least 1, got ${JSON.stringify(value)}`);
+  return n;
+}
+
 /** loopState's options from the bindings. */
 function loopOpts(config) {
   return { roundCap: config.round_cap, deferNitsFrom: config.defer_nits_from_round };
@@ -450,7 +522,7 @@ async function main() {
     process.stdout.write(JSON.stringify(config, null, 2) + "\n");
     return;
   }
-  if (!opts.pr) throw new Error("--pr N is required");
+  if (!opts.pr && cmd !== "stats") throw new Error("--pr N is required");
   const out = await run(repoSlug(opts), opts, config);
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");
 }
