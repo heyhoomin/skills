@@ -26,6 +26,7 @@ import {
   loopState,
   loopStats,
   prLoopStats,
+  selectStatsPrs,
   puntCategoryOf,
   newWorkCommits,
   newWorkLogArgs,
@@ -1872,4 +1873,18 @@ if (!next) process.exit(99); process.stdout.write(JSON.stringify(next));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("selectStatsPrs: a PR counts toward --last only when every read succeeded", () => {
+  // 9: newest, its review-comment read fails; 8: no loop; 7 and 6: readable loops.
+  const readPr = (number, { needLoop }) => {
+    if (number === 9) return { error: "HTTP 502 reading review comments" };
+    if (number === 8 && needLoop) return { noLoop: true };
+    return { pr: { number } };
+  };
+  const one = selectStatsPrs({ last: 1, recent: [9, 8, 7, 6], readPr });
+  assert.deepEqual(one, [{ number: 9, error: "HTTP 502 reading review comments" }, { number: 7 }]);
+  const both = selectStatsPrs({ wanted: [6, 6], last: 1, recent: [9, 8, 7, 6], readPr });
+  assert.deepEqual(both.map((p) => p.number), [6, 9, 7]);
+  assert.deepEqual(selectStatsPrs({ wanted: [8], readPr }), [{ number: 8 }]);
 });
