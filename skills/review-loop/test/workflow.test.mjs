@@ -61,3 +61,10 @@ test("the reviewer runs in dontAsk mode, with edits and secret-bearing reads den
   assert.doesNotMatch(template, /--permission-mode (auto|acceptEdits|bypassPermissions)/);
   assert.doesNotMatch(template, /dangerously-skip-permissions/);
 });
+
+test("the reviewer job never holds a push-capable token", () => {
+  // Whatever the reviewer can read it may post, so only the run's own
+  // contents: read token is on the runner, never the Claude App's.
+  assert.match(template, /^\s+github_token: \$\{\{ github\.token \}\}$/m);
+  assert.doesNotMatch(template, /id-token: write/);
+});

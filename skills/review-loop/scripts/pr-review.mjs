@@ -68,6 +68,7 @@ import { loadConfig } from "./config.mjs";
 import {
   assertClaudeThread,
   reviewerGitRefusal,
+  claudeBodyFrom,
   buildThreads,
   checkClaudeReview,
   claudeFollowUpBody,
@@ -335,12 +336,11 @@ const commands = {
 
   "claude-reply"(slug, opts) {
     const { owner, repo } = slug;
+    // --body only: the reviewer has no Write tool, and a --body-file would
+    // let it post any file on the runner.
+    const body = claudeFollowUpBody(claudeBodyFrom(opts));
     assertClaudeThread(JSON.parse(gh([`repos/${owner}/${repo}/pulls/comments/${opts.to}`])));
-    const c = sendJson(
-      "POST",
-      `repos/${owner}/${repo}/pulls/${opts.pr}/comments/${opts.to}/replies`,
-      { body: claudeFollowUpBody(bodyFrom(opts)) },
-    );
+    const c = sendJson("POST", `repos/${owner}/${repo}/pulls/${opts.pr}/comments/${opts.to}/replies`, { body });
     return { commentId: c.id, url: c.html_url };
   },
 

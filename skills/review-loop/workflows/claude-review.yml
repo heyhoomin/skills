@@ -81,7 +81,6 @@ jobs:
       actions: read
       checks: read # pr-review.mjs info reports the head's CI
       statuses: read # ...including commit statuses
-      id-token: write # comment runs: exchange for the Claude app's token
     env:
       # review-loop's scripts/, as skill-solidly resolved it for this repo.
       HELPER: "{{skill-solidly path review-loop}}/scripts"
@@ -232,7 +231,7 @@ jobs:
           allowed="Read,Glob,Grep,Agent"
           for cmd in git info state collect claude-review claude-reply; do allowed="$allowed,Bash($h $cmd:*)"; done
           echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
-          echo "denied=Edit,Write,NotebookEdit,Read(./.git/**),Read(./pr/.git/**),Read(//proc/**),Read(~/.claude/**)" >> "$GITHUB_OUTPUT"
+          echo "denied=Edit,Write,NotebookEdit,Read(./.git/**),Read(./pr/.git/**),Read(//proc/**),Read(~/.claude/.credentials.json),Read(~/.claude.json)" >> "$GITHUB_OUTPUT"
 
       - name: Run the Claude reviewer
         id: review
@@ -244,16 +243,11 @@ jobs:
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # For a comment, no token: the action exchanges the run's OIDC token
-          # for the Claude GitHub App's, so the review posts as claude[bot].
-          # It does that only when the workflow file matches the default
-          # branch's copy, which a comment-triggered run always does (GitHub
-          # runs the default branch's workflow for issue_comment). A manual run
-          # from a branch may not match, so it posts with the run's own token,
-          # as github-actions[bot]. lib.mjs accepts both.
-          # (Written this way round: an empty string is falsy in expressions, so
-          # "comment && '' || token" would always give the token.)
-          github_token: ${{ github.event_name != 'issue_comment' && github.token || '' }}
+          # Always the run's own token (contents: read), never the Claude
+          # GitHub App's: the App's token can push, and whatever the reviewer
+          # can read it may post. So no push-capable token is on the runner,
+          # and the review posts as github-actions[bot].
+          github_token: ${{ github.token }}
           show_full_output: true
           prompt: |
             Run the skill at ${{ steps.bindings.outputs.reviewer }}/SKILL.md (the review loop's Claude reviewer).
@@ -280,8 +274,9 @@ jobs:
           # allow-list would be advice, not a limit. dontAsk denies every call
           # it doesn't pre-approve. The deny rules hold in every mode: no edits
           # (an edited helper would run with the run's tokens), and no reads of
-          # the git configs (the action puts the App token in origin's URL),
-          # /proc (process environments) or ~/.claude.
+          # the git configs (the action puts its token in origin's URL), /proc
+          # (process environments) or Claude's credentials. ~/.claude stays
+          # readable: oversized tool results are saved there to be read.
           claude_args: |
             ${{ steps.args.outputs.extra }}
             --permission-mode dontAsk

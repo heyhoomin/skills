@@ -39,6 +39,7 @@ import {
   reviewerForComment,
   reviewerForLogin,
   reviewerGitRefusal,
+  claudeBodyFrom,
   reviewersFor,
   reviewersNamed,
   reviewersRefusal,
@@ -1397,6 +1398,10 @@ test("reviewer git: read-only options run; anything that can write is refused", 
     ["log", ["-c", "core.pager=sh"]],
     ["status", []],
     ["config", ["--list"]],
+    ["diff", ["/dev/null", "../secret.txt"]],
+    ["diff", ["HEAD", "--", "../.git/config"]],
+    ["show", ["HEAD", "--", "a/../../x"]],
+    ["diff", ["/proc/self/environ"]],
     [undefined, []],
   ]) {
     assert.ok(reviewerGitRefusal(sub, args), `${sub} ${args.join(" ")} should be refused`);
@@ -1419,4 +1424,34 @@ test("reviewer git: the helper runs in pr/ and never writes a file with --output
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("reviewer git: a path outside pr/ can't be read through --no-index", () => {
+  const dir = mkdtempSync(join(tmpdir(), "reviewer-git-"));
+  try {
+    execFileSync("git", ["init", "-q", "pr"], { cwd: dir });
+    writeFileSync(join(dir, "secret.txt"), "token-value\n");
+    const helper = join(dirname(fileURLToPath(import.meta.url)), "../scripts/pr-review.mjs");
+    const run = (...args) =>
+      execFileSync(process.execPath, [helper, "git", ...args], { cwd: dir, encoding: "utf8", stdio: "pipe" });
+    // Plain git prints the file: a path outside the work tree means --no-index.
+    const raw = (() => {
+      try {
+        return execFileSync("git", ["-C", "pr", "diff", "/dev/null", "../secret.txt"], { cwd: dir, encoding: "utf8" });
+      } catch (e) {
+        return String(e.stdout);
+      }
+    })();
+    assert.match(raw, /token-value/);
+    assert.throws(() => run("diff", "/dev/null", "../secret.txt"), /inside pr\//);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("claude-reply takes --body only, never a file", () => {
+  assert.equal(claudeBodyFrom({ body: "still wrong" }), "still wrong");
+  assert.throws(() => claudeBodyFrom({ "body-file": "/etc/hostname" }), /--body, not --body-file/);
+  assert.throws(() => claudeBodyFrom({ body: "x", "body-file": ".git/config" }), /--body, not --body-file/);
+  assert.throws(() => claudeBodyFrom({}), /give --body/);
 });

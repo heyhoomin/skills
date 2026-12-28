@@ -1023,13 +1023,29 @@ const GIT_VALUED = [
  * else (revisions, ranges, paths) may not start with "-", so it can't be read
  * as an option.
  */
+// The reviewer's claude-reply body: --body only. It has no Write tool, and a
+// --body-file would let it post any file on the runner.
+export function claudeBodyFrom(opts) {
+  if (opts["body-file"] !== undefined) throw new Error("claude-reply takes --body, not --body-file");
+  if (typeof opts.body !== "string" || opts.body === "") throw new Error("give --body");
+  return opts.body;
+}
+
 export function reviewerGitRefusal(sub, args) {
   if (!REVIEWER_GIT_SUBCOMMANDS.includes(sub)) {
     return `git ${sub ?? "(nothing)"}: only ${REVIEWER_GIT_SUBCOMMANDS.join(", ")} may run`;
   }
   for (const arg of args) {
     if (typeof arg !== "string" || arg.includes("\0")) return "an argument isn't plain text";
-    if (!arg.startsWith("-")) continue;
+    if (!arg.startsWith("-")) {
+      // A path outside the work tree switches git diff to --no-index by
+      // itself, reading any file on the runner; refuse anything that could
+      // name one. (Revision ranges like a..b have no ".." segment.)
+      if (arg.startsWith("/") || arg.split("/").includes("..")) {
+        return `git ${sub} ${arg}: paths must stay inside pr/`;
+      }
+      continue;
+    }
     if (GIT_FLAGS.has(arg) || GIT_VALUED.some((re) => re.test(arg))) continue;
     return `git ${sub} ${arg}: that option isn't on the reviewer's read-only list`;
   }

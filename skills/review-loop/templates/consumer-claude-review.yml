@@ -49,7 +49,6 @@ jobs:
       actions: read
       checks: read
       statuses: read
-      id-token: write # lets the review post as the Claude GitHub App (needs the app installed)
     uses: ./.github/workflows/review-loop-claude-review.yml # written by skill-solidly sync
     with:
       pr: ${{ github.event.issue.number || inputs.pr }}
