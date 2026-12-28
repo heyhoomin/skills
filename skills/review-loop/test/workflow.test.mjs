@@ -42,7 +42,8 @@ test("the consumer's caller runs the vendored copy from its own repo", () => {
 
 test("the reviewer gets git only through the helper's checked command", () => {
   const allowed = template.match(/allowed="([^"]*)"/)[1];
-  assert.equal(allowed, "Read,Glob,Grep,Agent");
+  // The subagent tool under both of its names (see the workflow's comment).
+  assert.equal(allowed, "Read,Glob,Grep,Agent,Task");
   assert.match(template, /for cmd in git info state collect claude-review claude-reply; do/);
   // Raw `git -C pr log|show|diff` would accept --output=<file>.
   assert.doesNotMatch(template, /Bash\(git /);
