@@ -17,7 +17,7 @@ The Claude reviewer is a separate package in this repo, [reviewer-claude](../rev
 | Path | What it is |
 |---|---|
 | `scripts/pr-review.mjs` | The helper (`$H` in the skills): every GitHub read and write the loop makes, through the [gh-pr](../gh-pr/) package (a dependency, same repo and commit). |
-| `scripts/lib.mjs` | The loop's pure logic: markers, rounds, per-reviewer done detection, CI summary, what the Claude reviewer may post. |
+| `scripts/lib.mjs` | The loop's pure logic: markers, rounds, per-reviewer done detection, CI summary, what the Claude reviewer may post, stats across PRs. |
 | `scripts/config.mjs` | Reads the consumer's bindings from `skill-solidly/resolved.json`. |
 | `workflows/claude-review.yml` | The Claude reviewer job, as a reusable workflow that skill-solidly vendors into the consumer (`workflows: claude-review` in this package's manifest). |
 | `templates/consumer-claude-review.yml` | The small workflow a consumer copies to start that job on `@claude /pr-review` and by hand. |
@@ -52,6 +52,28 @@ The Claude reviewer is a separate package in this repo, [reviewer-claude](../rev
    A GitHub App token can't push changes under `.github/workflows/`, so push pin bumps that change the vendored job from a session or by hand. If you have a general `@claude` workflow, make it skip comments starting with `@claude /pr-review`.
 4. For Codex and CodeRabbit: install their GitHub apps. CodeRabbit ignores comments from bots, so the loop must run from a session that posts as a person.
 5. The agent needs `gh` authenticated as the developer, with access to the repo's PRs, issues and checks.
+
+## Stats: what the loop's markers say across PRs
+
+`pr-review.mjs stats` reads what loops left on a set of PRs and posts nothing, so you can ask, for example, whether a reviewer is worth its timeout:
+
+```bash
+node <review-loop>/scripts/pr-review.mjs stats --prs 3,6,7     # these PRs
+node <review-loop>/scripts/pr-review.mjs stats --last 20       # the 20 most recent PRs with a trigger marker
+```
+
+It prints JSON (`lib.loopStats`):
+
+- `loops`: how many PRs, their final state (the last round's summary state: `converged`, `capped`, `needs-developer`, `continue`; or `in progress` with no summary yet, `not started` with no trigger), and `roundsToConverge` (n, median, max) over the converged ones.
+- `reviewers.<name>`: rounds `triggered`; `results`, its state in each round as `status` reads it (`done`, `timeout`, `rate-limited`, `failed`, `skipped`, or `pending`/`started` for a round still running); `minutesToDone` from trigger to result, beside its `timeoutMinutes`; `findings`, `roundsWithFindings`, `byLabel` and `byRound`; `threadReplies`, how the filing agent answered its threads (`addressed`: a reply starting "Fixed in"; `replied, not fixed`; `no reply`); and `puntCategories` for the replied-not-fixed ones.
+- `prs`: each PR's rounds, final state, per-round results and finding count.
+
+What the numbers can't tell you:
+
+- **Findings are counted as the reviewers labeled them**, not as review-round mapped them: Claude's `blocking`/`nit`/`pre-existing` marker, CodeRabbit's `Major`, `Minor`, … (or its kind, such as `Refactor suggestion`, when it gives no severity), Codex's `P0`–`P3` badge, else `unlabeled`. A Minor that review-address-or-punt treated as blocking still counts as Minor. A finding is a thread a reviewer opened after round 1's first trigger, plus the items CodeRabbit counts in its review bodies (`Nitpick`, `Outside diff range`); Claude's and Codex's review-body items aren't counted. Duplicates across reviewers count once per reviewer.
+- **Outcomes come from reply text**: the filing agent's replies carry no marker. "Fixed in" is review-round's wording for a fix; anything else it replied (a punt, an escalation, an already-settled link) is `replied, not fixed`. A punt category is counted only where the reply names one as review-address-or-punt spells it (`out-of-scope` anywhere; a one-word one like `style` in backticks or right after "punt"), so `none named` is common.
+- **Results are read the way `status` reads them**, after the fact: a reviewer that answered a round late can read as `done` for it, with minutes past its timeout. A round still running reads `pending` or `started`.
+- `--last` looks at the 100 most recent PRs only. Findings on a thread are attributed to the round open when the thread was opened.
 
 ## Tests
 
