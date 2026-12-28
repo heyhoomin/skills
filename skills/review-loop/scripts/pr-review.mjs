@@ -47,6 +47,9 @@
 //   pr-review.mjs claude-review  --pr N --round R [--trigger ID] [--json T]   post its review (JSON
 //                                                      on stdin without --json); checked by checkClaudeReview
 //   pr-review.mjs claude-reply   --pr N --to ROOT_ID --body T   follow up in its own thread
+//   pr-review.mjs git <log|show|diff|merge-base|rev-parse> [args...]
+//                          read the PR's checkout under pr/ (git's own output, not JSON);
+//                          options are checked against lib.reviewerGitRefusal's allow-list
 //
 // Repository: --repo owner/name, else $GH_REPO, else the `origin` remote.
 // Review threads: GitHub GraphQL, or the REST routes under pulls/{n}/ccr/ in a
@@ -64,6 +67,8 @@ import { readFileSync } from "node:fs";
 import { loadConfig } from "./config.mjs";
 import {
   assertClaudeThread,
+  reviewerGitRefusal,
+  claudeBodyFrom,
   buildThreads,
   checkClaudeReview,
   claudeFollowUpBody,
@@ -141,6 +146,9 @@ function statusOf(slug, pr, wantedRound) {
 // Commands
 
 const commands = {
+  // Listed for the usage line; main() runs it before parsing --options.
+  git() {},
+
   config(_slug, _opts, config) {
     return config;
   },
@@ -328,12 +336,11 @@ const commands = {
 
   "claude-reply"(slug, opts) {
     const { owner, repo } = slug;
+    // --body only: the reviewer has no Write tool, and a --body-file would
+    // let it post any file on the runner.
+    const body = claudeFollowUpBody(claudeBodyFrom(opts));
     assertClaudeThread(JSON.parse(gh([`repos/${owner}/${repo}/pulls/comments/${opts.to}`])));
-    const c = sendJson(
-      "POST",
-      `repos/${owner}/${repo}/pulls/${opts.pr}/comments/${opts.to}/replies`,
-      { body: claudeFollowUpBody(bodyFrom(opts)) },
-    );
+    const c = sendJson("POST", `repos/${owner}/${repo}/pulls/${opts.pr}/comments/${opts.to}/replies`, { body });
     return { commentId: c.id, url: c.html_url };
   },
 
@@ -417,7 +424,28 @@ function parseArgs(argv) {
   return { cmd, opts };
 }
 
+/**
+ * `git <sub> ...args` in pr/, the PR's checkout, for the CI reviewer: no
+ * shell, no pager, no external diff or textconv, and no config but pr/'s own.
+ */
+function runReviewerGit([sub, ...args]) {
+  const refusal = reviewerGitRefusal(sub, args);
+  if (refusal) throw new Error(refusal);
+  const noDrivers = ["log", "show", "diff"].includes(sub) ? ["--no-ext-diff", "--no-textconv"] : [];
+  const out = execFileSync("git", ["-C", "pr", sub, ...noDrivers, ...args], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_PAGER: "cat" },
+  });
+  process.stdout.write(out);
+}
+
 async function main() {
+  if (process.argv[2] === "git") {
+    runReviewerGit(process.argv.slice(3));
+    return;
+  }
   const { cmd, opts } = parseArgs(process.argv.slice(2));
   const run = commands[cmd];
   if (!run) {

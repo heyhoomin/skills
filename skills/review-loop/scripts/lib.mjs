@@ -146,7 +146,7 @@ export const REVIEWERS = [
     name: "claude",
     label: "Claude",
     trigger: "@claude /pr-review",
-    // The reviewer workflow (review-loop's .github/workflows/claude-review.yml)
+    // The reviewer workflow (review-loop's workflows/claude-review.yml, vendored)
     // posts with the token claude-code-action hands it: the Claude GitHub App's
     // (claude[bot]) or the workflow's own (github-actions[bot]); its failure
     // step posts as github-actions[bot]. github-actions[bot] is shared with
@@ -944,4 +944,110 @@ function firstLine(s) {
       ?.trim()
       .slice(0, 200) ?? ""
   );
+}
+
+// ---------------------------------------------------------------------------
+// Read-only git for the Claude reviewer
+
+/** The git subcommands the CI reviewer may run on the PR's checkout. */
+export const REVIEWER_GIT_SUBCOMMANDS = ["log", "show", "diff", "merge-base", "rev-parse"];
+
+// Options are an allow-list, never a deny-list: git log, show and diff take
+// `--output=<file>`, which writes text the PR's author controls (a commit
+// message) to any path the runner can write: the trusted helper, pr/.git/config
+// (whose diff.external a later `git diff` runs), ~/.gitconfig. Every option
+// below only changes what git prints.
+const GIT_FLAGS = new Set([
+  "--",
+  "-p",
+  "--patch",
+  "--no-patch",
+  "-s",
+  "--stat",
+  "--shortstat",
+  "--numstat",
+  "--name-only",
+  "--name-status",
+  "--summary",
+  "--oneline",
+  "--abbrev-commit",
+  "--first-parent",
+  "--merges",
+  "--no-merges",
+  "--reverse",
+  "--follow",
+  "--graph",
+  "--decorate",
+  "--no-decorate",
+  "--full-diff",
+  "--word-diff",
+  "--ignore-all-space",
+  "-w",
+  "--ignore-space-change",
+  "-b",
+  "--no-color",
+  "--color=never",
+  "-M",
+  "--find-renames",
+  "--check",
+  "--cached",
+  "--all",
+  "--verify",
+  "--short",
+  "--abbrev-ref",
+  "--symbolic-full-name",
+  "--is-ancestor",
+  "--remerge-diff",
+]);
+const GIT_VALUED = [
+  /^-U\d+$/,
+  /^--unified=\d+$/,
+  /^-\d+$/,
+  /^-n\d*$/,
+  /^--max-count=\d+$/,
+  /^--skip=\d+$/,
+  /^--stat=\d+(,\d+)*$/,
+  /^--abbrev=\d+$/,
+  /^--short=\d+$/,
+  /^-M\d+%?$/,
+  /^--find-renames=\d+%?$/,
+  /^--diff-filter=[ACDMRTUXBacdmrtuxb*]+$/,
+  /^--word-diff=(plain|porcelain|color)$/,
+  /^--(format|pretty)=[^\n]*$/,
+  /^--(since|until|after|before|author|committer|grep)=[^\n]*$/,
+];
+
+/**
+ * Why `git <sub> ...args` is refused for the CI reviewer, or null when it may
+ * run. Any argument that starts with "-" must be on the allow-list; anything
+ * else (revisions, ranges, paths) may not start with "-", so it can't be read
+ * as an option.
+ */
+// The reviewer's claude-reply body: --body only. It has no Write tool, and a
+// --body-file would let it post any file on the runner.
+export function claudeBodyFrom(opts) {
+  if (opts["body-file"] !== undefined) throw new Error("claude-reply takes --body, not --body-file");
+  if (typeof opts.body !== "string" || opts.body === "") throw new Error("give --body");
+  return opts.body;
+}
+
+export function reviewerGitRefusal(sub, args) {
+  if (!REVIEWER_GIT_SUBCOMMANDS.includes(sub)) {
+    return `git ${sub ?? "(nothing)"}: only ${REVIEWER_GIT_SUBCOMMANDS.join(", ")} may run`;
+  }
+  for (const arg of args) {
+    if (typeof arg !== "string" || arg.includes("\0")) return "an argument isn't plain text";
+    if (!arg.startsWith("-")) {
+      // A path outside the work tree switches git diff to --no-index by
+      // itself, reading any file on the runner; refuse anything that could
+      // name one. (Revision ranges like a..b have no ".." segment.)
+      if (arg.startsWith("/") || arg.split("/").includes("..")) {
+        return `git ${sub} ${arg}: paths must stay inside pr/`;
+      }
+      continue;
+    }
+    if (GIT_FLAGS.has(arg) || GIT_VALUED.some((re) => re.test(arg))) continue;
+    return `git ${sub} ${arg}: that option isn't on the reviewer's read-only list`;
+  }
+  return null;
 }

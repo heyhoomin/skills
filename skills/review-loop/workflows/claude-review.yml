@@ -1,10 +1,16 @@
-name: Claude PR Review
+name: Claude PR Review (reviewer job)
 
-# The Claude reviewer in the PR review loop, as a reusable workflow. A consumer
-# repo calls it from a small workflow of its own (skills/review-loop/templates/consumer-claude-review.yml)
-# when a PR comment starts with `@claude /pr-review`, which the agent that filed
-# the PR posts once per round (`pr-review.mjs trigger`), or by hand through
-# workflow_dispatch. Never on every push: one review per round is the point.
+# The Claude reviewer in the PR review loop, as a reusable workflow that
+# skill-solidly vendors into the consumer repo: review-loop's
+# `workflows: claude-review`, mapped in the consumer's skill-solidly.yml to a
+# file under .github/workflows/. `skill-solidly sync` renders this template
+# there, filling each skill-solidly placeholder from resolved.json, so
+# the job runs entirely from the consumer's own repo: no cross-repo `uses:`.
+# The consumer's small caller (templates/consumer-claude-review.yml) runs it
+# with `uses: ./.github/workflows/<file>` when a PR comment starts with
+# `@claude /pr-review`, which the agent that filed the PR posts once per round
+# (`pr-review.mjs trigger`), or by hand through workflow_dispatch. Never on
+# every push: one review per round is the point.
 #
 # The reviewer is the skill bound to review-loop's `claude_reviewer` param
 # (by default reviewer-claude, in this repo). It reads the PR, closes its own
@@ -15,8 +21,9 @@ name: Claude PR Review
 # Everything this job runs comes from the consumer's own trusted revision (a
 # reusable workflow checks out the calling repository by default: its default
 # branch for a comment, the chosen branch for a manual run): review-loop's
-# helper scripts, the reviewer skill and its code review skill, all checked
-# out by skill-solidly, and skill-solidly/resolved.json, which says where they are.
+# helper scripts, the reviewer skill and its code review skill, at the paths
+# skill-solidly rendered into this file, fetched at the commits the consumer's
+# gitlinks record.
 
 on:
   workflow_call:
@@ -74,10 +81,9 @@ jobs:
       actions: read
       checks: read # pr-review.mjs info reports the head's CI
       statuses: read # ...including commit statuses
-      id-token: write # comment runs: exchange for the Claude app's token
     env:
-      # HELPER (review-loop's scripts/) is set once skill-solidly has fetched the packages.
-      HELPER: ""
+      # review-loop's scripts/, as skill-solidly resolved it for this repo.
+      HELPER: "{{skill-solidly path review-loop}}/scripts"
 
     steps:
       # Only someone who can push may start a review. Checked against the
@@ -154,36 +160,32 @@ jobs:
             console.log(`round=${m.round}`);
           ' >> "$GITHUB_OUTPUT"
 
-      # skill-solidly fetches exactly the repos resolved.json records (not every
-      # submodule) and puts its CLI on PATH. No check here: a review should
-      # still run on a repo whose skill setup has drifted.
+      # Exactly the repos resolved.json records (not every submodule), at the
+      # commits the gitlinks record: what `skill-solidly sync --frozen` does.
+      # No `check` here: a review should still run on a repo whose skill setup
+      # has drifted. Public package repos only: the checkout keeps no token.
       - name: Fetch the agent-skill packages
-        uses: heyhoomin/skill-solidly@8484ccb0a29177f5adbf96448d1bdab3bdc90b06
-        with:
-          check: "false"
+        run: git submodule update --init --depth 1 -- {{skill-solidly checkouts}}
 
       - name: Find the review loop's helper
-        run: |
-          loop=$(skill-solidly path review-loop)
-          case "$loop" in (*[!A-Za-z0-9._/-]*|/*|*..*) echo "::error::unsafe review-loop path: $loop"; exit 1;; esac
-          test -f "$loop/scripts/pr-review.mjs" || { echo "::error::$loop/scripts/pr-review.mjs is missing"; exit 1; }
-          echo "HELPER=$loop/scripts" >> "$GITHUB_ENV"
+        run: test -f "$HELPER/pr-review.mjs" || { echo "::error::$HELPER/pr-review.mjs is missing"; exit 1; }
 
       # The reviewer skill (claude_reviewer) and the skill it wraps (code_review),
       # as resolved.json binds them. A missing code review skill doesn't stop the review:
       # the reviewer skill runs its own subagents without it.
       - name: Read the reviewer's bindings
         id: bindings
-        run: |
-          safe() { case "$1" in (*[!A-Za-z0-9._/-]*|/*|*..*) return 1;; esac; }
-          reviewer=$(skill-solidly bindings review-loop claude_reviewer)
-          safe "$reviewer" && test -f "$reviewer/SKILL.md" || { echo "::error::claude_reviewer ($reviewer) has no SKILL.md"; exit 1; }
+        env:
+          REVIEWER: "{{skill-solidly binding review-loop claude_reviewer}}"
           # The default reviewer's own code review skill; another reviewer may have none.
-          code_review=$(skill-solidly bindings reviewer-claude code_review 2>/dev/null || true)
-          if [ -n "$code_review" ] && safe "$code_review" && [ -f "$code_review/SKILL.md" ]; then :; else
+          CODE_REVIEW: "{{skill-solidly binding? reviewer-claude code_review}}"
+        run: |
+          test -f "$REVIEWER/SKILL.md" || { echo "::error::claude_reviewer ($REVIEWER) has no SKILL.md"; exit 1; }
+          code_review="$CODE_REVIEW"
+          if [ -z "$code_review" ] || [ ! -f "$code_review/SKILL.md" ]; then
             echo "::warning::code_review (${code_review:-none}) is not checked out; the review runs without it"; code_review=""
           fi
-          { echo "reviewer=$reviewer"; echo "code_review=$code_review"; } >> "$GITHUB_OUTPUT"
+          { echo "reviewer=$REVIEWER"; echo "code_review=$code_review"; } >> "$GITHUB_OUTPUT"
 
       - name: Checkout the PR head as data, under pr/
         uses: actions/checkout@v5
@@ -195,7 +197,7 @@ jobs:
 
       # Claude Code loads a CLAUDE.md as instructions when it reads a file
       # beside it, so a PR could otherwise instruct its own reviewer. Their
-      # changes still show in `git -C pr diff`, as data; the rules come from
+      # changes still show in the helper's `git diff`, as data; the rules come from
       # the trusted root copies. Dropped after a full fetch, not with the
       # checkout's sparse-checkout option: that makes a blobless clone, and
       # with no credentials git can't fetch the older blobs a diff needs.
@@ -220,10 +222,16 @@ jobs:
           echo "extra=$extra" >> "$GITHUB_OUTPUT"
           # Read-only tools, and GitHub only through the helper's read commands
           # and its claude-* commands (see the comment on claude_args below).
+          # git only through the helper's `git` command, never as raw
+          # `git -C pr ...`: git log, show and diff take --output=<file>, which
+          # would let a PR's commit message overwrite the trusted helper or
+          # pr/.git/config. The helper checks every option against an
+          # allow-list (lib.mjs reviewerGitRefusal).
           h="node $HELPER/pr-review.mjs"
-          allowed="Read,Glob,Grep,Agent,Bash(git -C pr diff:*),Bash(git -C pr log:*),Bash(git -C pr show:*),Bash(git -C pr merge-base:*),Bash(git -C pr rev-parse:*)"
-          for cmd in info state collect claude-review claude-reply; do allowed="$allowed,Bash($h $cmd:*)"; done
+          allowed="Read,Glob,Grep,Agent"
+          for cmd in git info state collect claude-review claude-reply; do allowed="$allowed,Bash($h $cmd:*)"; done
           echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
+          echo "denied=Edit,Write,NotebookEdit,Read(./.git/**),Read(./pr/.git/**),Read(//proc/**),Read(~/.claude/.credentials.json),Read(~/.claude.json)" >> "$GITHUB_OUTPUT"
 
       - name: Run the Claude reviewer
         id: review
@@ -235,16 +243,11 @@ jobs:
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # For a comment, no token: the action exchanges the run's OIDC token
-          # for the Claude GitHub App's, so the review posts as claude[bot].
-          # It does that only when the workflow file matches the default
-          # branch's copy, which a comment-triggered run always does (GitHub
-          # runs the default branch's workflow for issue_comment). A manual run
-          # from a branch may not match, so it posts with the run's own token,
-          # as github-actions[bot]. lib.mjs accepts both.
-          # (Written this way round: an empty string is falsy in expressions, so
-          # "comment && '' || token" would always give the token.)
-          github_token: ${{ github.event_name != 'issue_comment' && github.token || '' }}
+          # Always the run's own token (contents: read), never the Claude
+          # GitHub App's: the App's token can push, and whatever the reviewer
+          # can read it may post. So no push-capable token is on the runner,
+          # and the review posts as github-actions[bot].
+          github_token: ${{ github.token }}
           show_full_output: true
           prompt: |
             Run the skill at ${{ steps.bindings.outputs.reviewer }}/SKILL.md (the review loop's Claude reviewer).
@@ -254,18 +257,31 @@ jobs:
             Trigger comment id: ${{ steps.trigger.outputs.id || 'none (run by hand)' }}
             Helper command: node ${{ env.HELPER }}/pr-review.mjs
             Code review skill: ${{ steps.bindings.outputs.code_review || 'none (not checked out)' }}
-            The PR's code is checked out under pr/ with full history: run git as
-            `git -C pr ...` and read its files under pr/. Never run anything from pr/.
-          # Read-only tools, and GitHub only through pr-review.mjs's read
-          # commands and its claude-* commands, which post COMMENT reviews and
+            The PR's code is checked out under pr/ with full history: run git on it as
+            `node ${{ env.HELPER }}/pr-review.mjs git <log|show|diff|merge-base|rev-parse> ...`
+            (it runs in pr/ and refuses options that aren't read-only), and read its
+            files under pr/. Never run anything from pr/.
+          # Read-only tools, git only through pr-review.mjs's checked `git`
+          # command, and GitHub only through its read commands and its claude-* commands, which post COMMENT reviews and
           # reply only in Claude's own threads (lib.mjs checkClaudeReview,
           # assertClaudeThread). Resolving a thread needs more than this
           # token's pull-requests: write, so the filing agent resolves them.
           # No gh api, no Edit or Write: the reviewer reports; the filing agent
           # changes code.
+          # dontAsk: the action's default is auto mode, where a call no allow
+          # rule covers isn't refused (edits in the working directory are
+          # approved outright, and other Bash goes to a classifier), so the
+          # allow-list would be advice, not a limit. dontAsk denies every call
+          # it doesn't pre-approve. The deny rules hold in every mode: no edits
+          # (an edited helper would run with the run's tokens), and no reads of
+          # the git configs (the action puts its token in origin's URL), /proc
+          # (process environments) or Claude's credentials. ~/.claude stays
+          # readable: oversized tool results are saved there to be read.
           claude_args: |
             ${{ steps.args.outputs.extra }}
+            --permission-mode dontAsk
             --allowedTools "${{ steps.args.outputs.allowed }}"
+            --disallowedTools "${{ steps.args.outputs.denied }}"
 
       # Silent-green guard: the filing agent waits for a result marker, so a
       # run that ends without one must say so on the PR and fail red, not

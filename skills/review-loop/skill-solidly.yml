@@ -22,5 +22,7 @@ dependencies:
   gh-pr: ../gh-pr        # GitHub plumbing for scripts/ (same repo, same commit)
 peers:
   - { kind: agents-md-section, section: Code Review Rules }
+workflows:            # CI workflows a consumer vendors with skill-solidly (rendered into its .github/workflows/)
+  claude-review: workflows/claude-review.yml
 tools: {}
 capabilities: [github.pr.read, github.pr.write, github.issues.write]
