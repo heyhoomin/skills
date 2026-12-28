@@ -44,6 +44,8 @@ import {
   reviewerGitRefusal,
   claudeBodyFrom,
   claudeReviewFrom,
+  claudePostFrom,
+  finalMessageFrom,
   parseArgs,
   reviewersFor,
   reviewersNamed,
@@ -1756,4 +1758,107 @@ test("loopStats: a PR whose fetch failed arrives with its error and is listed as
   assert.deepEqual(s.prs.map((p) => p.pr), [1]);
   assert.deepEqual(s.unreadable, [{ pr: 3, error: "HTTP 502" }]);
   assert.equal(s.loops.prs, 1);
+});
+
+// The CI reviewer ends its turn with one ```pr-review block (reviewer-claude
+// step 4); the workflow's claude-post reads it from claude-code-action's
+// execution log. No shell carries the text, so nothing is escaped.
+const fence = "```";
+const reviewMessage = (payload, extra = "") =>
+  `I reviewed the PR.${extra}\n\n${fence}pr-review\n${JSON.stringify(payload, null, 2)}\n${fence}\n`;
+const executionLog = (finalText) =>
+  JSON.stringify([
+    { type: "system", subtype: "init" },
+    { type: "assistant", message: { content: [{ type: "text", text: "thinking out loud ```pr-review\n{}\n```" }] } },
+    { type: "result", subtype: "success", is_error: false, num_turns: 9, result: finalText },
+  ]);
+
+test("claude-post: the final pr-review block round-trips ||, tables, unions and apostrophes unescaped", () => {
+  for (const [name, text] of Object.entries(TRICKY_BODIES)) {
+    const marker = renderMarker("pr-review-result", { reviewer: "claude", round: 2, trigger: 7, status: "done", blocking: 0, nits: 0 });
+    const payload = {
+      review: { commit_id: "abc", event: "COMMENT", body: `${text}\n\n${marker}`, comments: [] },
+      replies: [{ to: 42, body: `Still wrong: ${text}` }],
+    };
+    const { review, replies } = claudePostFrom(finalMessageFrom(executionLog(reviewMessage(payload))));
+    assert.equal(review.body, payload.review.body, name);
+    assert.deepEqual(replies, payload.replies, name);
+    assert.doesNotThrow(() => checkClaudeReview(review, { round: 2, trigger: 7 }), name);
+  }
+});
+
+test("claude-post: the final message needs exactly one valid pr-review block", () => {
+  const ok = { review: { event: "COMMENT", body: "b" } };
+  assert.deepEqual(claudePostFrom(reviewMessage(ok)).replies, []);
+  assert.throws(() => claudePostFrom("No block here."), /no ```pr-review block/);
+  assert.throws(() => claudePostFrom(reviewMessage(ok) + reviewMessage(ok)), /2 pr-review blocks/);
+  assert.throws(() => claudePostFrom(`${fence}pr-review\n{nope}\n${fence}`), /isn't valid JSON/);
+  assert.throws(() => claudePostFrom(reviewMessage({ replies: [] })), /needs \{ "review"/);
+  assert.throws(() => claudePostFrom(reviewMessage({ ...ok, replies: [{ to: "5", body: "x" }] })), /reply 0 needs "to"/);
+  assert.throws(() => claudePostFrom(reviewMessage({ ...ok, replies: [{ to: 5, body: " " }] })), /reply 0 needs a "body"/);
+});
+
+test("finalMessageFrom: the last result entry, from a JSON array or JSON lines", () => {
+  assert.equal(finalMessageFrom(executionLog("done")), "done");
+  const lines = [{ type: "result", result: "first" }, { type: "assistant" }, { type: "result", result: "last" }]
+    .map((e) => JSON.stringify(e))
+    .join("\n");
+  assert.equal(finalMessageFrom(lines), "last");
+  assert.throws(() => finalMessageFrom(JSON.stringify([{ type: "assistant" }])), /no final result message/);
+});
+
+test("claude-post posts the replies, then the review, through gh, with no shell in between", () => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-post-"));
+  try {
+    // A fake gh first on PATH: logs each call's arguments and stdin, answers from a queue.
+    writeFileSync(
+      join(dir, "gh"),
+      `#!/usr/bin/env node
+const fs = require("node:fs"), path = require("node:path"), d = process.env.FAKE_GH_DIR;
+let input = ""; try { input = fs.readFileSync(0, "utf8"); } catch {}
+fs.appendFileSync(path.join(d, "calls.jsonl"), JSON.stringify({ args: process.argv.slice(2), input }) + "\\n");
+const q = JSON.parse(fs.readFileSync(path.join(d, "queue.json"), "utf8")); const next = q.shift();
+fs.writeFileSync(path.join(d, "queue.json"), JSON.stringify(q));
+if (!next) process.exit(99); process.stdout.write(JSON.stringify(next));
+`,
+    );
+    execFileSync("chmod", ["+x", join(dir, "gh")]);
+    const claudeRoot = { id: 42, user: { login: "github-actions[bot]" }, body: claudeMarked("nit") };
+    writeFileSync(join(dir, "queue.json"), JSON.stringify([claudeRoot, { id: 900 }, { id: 901, html_url: "u" }]));
+    const text = TRICKY_BODIES["a || in quoted code"];
+    const marker = renderMarker("pr-review-result", { reviewer: "claude", round: 2, trigger: 7, status: "done", blocking: 0, nits: 0 });
+    const log = join(dir, "exec.json");
+    writeFileSync(
+      log,
+      executionLog(
+        reviewMessage({
+          review: { commit_id: "abc", event: "COMMENT", body: `${text}\n\n${marker}`, comments: [] },
+          replies: [{ to: 42, body: "Still wrong: it doesn't hold." }],
+        }),
+      ),
+    );
+    const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
+    const helper = join(root, "skills/review-loop/scripts/pr-review.mjs");
+    const out = JSON.parse(
+      execFileSync("node", [helper, "claude-post", "--repo", "o/r", "--pr", "5", "--round", "2", "--trigger", "7", "--execution-file", log], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, FAKE_GH_DIR: dir },
+      }),
+    );
+    assert.equal(out.reviewId, 901);
+    assert.deepEqual(out.replies, [{ to: 42, commentId: 900 }]);
+    const calls = readFileSync(join(dir, "calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(calls.map((c) => c.args.find((a) => a.startsWith("repos/"))), [
+      "repos/o/r/pulls/comments/42",
+      "repos/o/r/pulls/5/comments/42/replies",
+      "repos/o/r/pulls/5/reviews",
+    ]);
+    assert.match(JSON.parse(calls[1].input).body, /^Still wrong: it doesn't hold\./);
+    const posted = JSON.parse(calls[2].input);
+    assert.equal(posted.event, "COMMENT");
+    assert.ok(posted.body.startsWith(`${text}\n\n${marker}`));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

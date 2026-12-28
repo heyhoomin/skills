@@ -45,10 +45,22 @@ test("the reviewer gets git only through the helper's checked command", () => {
   const allowed = template.match(/allowed="([^"]*)"/)[1];
   // The subagent tool under both of its names (see the workflow's comment).
   assert.equal(allowed, "Read,Glob,Grep,Agent,Task");
-  assert.match(template, /for cmd in git info state collect claude-review claude-reply; do/);
+  // Read commands only: the model posts nothing (see the next test).
+  assert.match(template, /for cmd in git info state collect; do/);
   // Raw `git -C pr log|show|diff` would accept --output=<file>.
   assert.doesNotMatch(template, /Bash\(git /);
   assert.doesNotMatch(read("../reviewer-claude/SKILL.md"), /git -C pr/);
+});
+
+test("the reviewer has no write command; a trusted step posts its review", () => {
+  const loop = template.match(/for cmd in ([^;]*); do/)[1].split(/\s+/);
+  for (const write of ["claude-review", "claude-reply", "claude-post", "reply", "resolve", "summary", "trigger"])
+    assert.ok(!loop.includes(write), `${write} is on the reviewer's allow-list`);
+  const step = template.slice(template.indexOf("- name: Post the reviewer's review"));
+  assert.match(step, /pr-review\.mjs" claude-post /);
+  assert.match(step, /--execution-file/);
+  // Before the guard, so a failed post still ends in a failed result.
+  assert.ok(template.indexOf("- name: Post the reviewer's review") < template.indexOf("- name: Post a failed result"));
 });
 
 test("the reviewer runs in dontAsk mode, with edits and secret-bearing reads denied", () => {

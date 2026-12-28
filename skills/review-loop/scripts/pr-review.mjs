@@ -45,11 +45,16 @@
 //                          among the 100 most recent PRs. Posts nothing.
 //
 // The Claude reviewer in CI (the skill bound to `claude_reviewer`) may run
-// only these, and has no other GitHub access:
+// only the read commands below (info, state, collect, git) and has no other
+// GitHub access; claude-review and claude-reply stay for posting by hand:
 //   pr-review.mjs info           --pr N                 title, body, base, head, merge state, the
 //                                                      head's CI (failing, pending), and Claude's
 //                                                      earlier reviews (round, status, commitId)
 //   pr-review.mjs state | collect                       as above
+//   pr-review.mjs claude-post    --pr N --round R [--trigger ID] --execution-file F
+//                          the workflow's step after the reviewer, not the reviewer: posts
+//                          the review and replies from the reviewer's final ```pr-review
+//                          block (lib.claudePostFrom), checked as below
 //   pr-review.mjs claude-review  --pr N --round R [--trigger ID] [--json T]   post its review (JSON
 //                                                      on stdin without --json); checked by checkClaudeReview
 //   pr-review.mjs claude-reply   --pr N --to ROOT_ID (--body T | --json '{"body":T}')
@@ -79,6 +84,8 @@ import {
   reviewerGitRefusal,
   claudeBodyFrom,
   claudeReviewFrom,
+  claudePostFrom,
+  finalMessageFrom,
   buildThreads,
   checkClaudeReview,
   claudeFollowUpBody,
@@ -365,6 +372,33 @@ const commands = {
     });
     const r = sendJson("POST", `repos/${owner}/${repo}/pulls/${opts.pr}/reviews`, review);
     return { reviewId: r.id, url: r.html_url };
+  },
+
+  // The CI workflow's step after the reviewer: posts the review and replies
+  // from the reviewer's final message (lib.claudePostFrom), with the checks
+  // claude-review and claude-reply apply. Not on the reviewer's allow-list.
+  "claude-post"(slug, opts) {
+    const { owner, repo } = slug;
+    if (typeof opts["execution-file"] !== "string") throw new Error("give --execution-file");
+    const { review, replies } = claudePostFrom(finalMessageFrom(readFileSync(opts["execution-file"], "utf8")));
+    const checked = checkClaudeReview(review, { round: parseRound(opts.round), trigger: triggerId(opts) });
+    const posted = [];
+    // Replies first: the review carries the round's result marker, which ends
+    // the round for the loop. A reply refused (not Claude's thread) doesn't
+    // stop the review.
+    for (const r of replies) {
+      try {
+        assertClaudeThread(JSON.parse(gh([`repos/${owner}/${repo}/pulls/comments/${r.to}`])));
+        const c = sendJson("POST", `repos/${owner}/${repo}/pulls/${opts.pr}/comments/${r.to}/replies`, {
+          body: claudeFollowUpBody(r.body),
+        });
+        posted.push({ to: r.to, commentId: c.id });
+      } catch (e) {
+        posted.push({ to: r.to, error: e.message });
+      }
+    }
+    const rv = sendJson("POST", `repos/${owner}/${repo}/pulls/${opts.pr}/reviews`, checked);
+    return { reviewId: rv.id, url: rv.html_url, replies: posted };
   },
 
   "claude-reply"(slug, opts) {
