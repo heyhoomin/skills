@@ -1048,6 +1048,36 @@ export function loopStats(prs, opts = {}) {
   };
 }
 
+/**
+ * The PRs `stats` reports: every number in `wanted`, then, with `last`, the
+ * most recent PRs in `recent` that have a loop, until `last` of them were read
+ * whole. `readPr(number, { needLoop })` does all of a PR's reads and returns
+ * `{ pr }`, `{ noLoop: true }` (only when needLoop) or `{ error }`. A PR that
+ * can't be read is listed as `{ number, error }` (loopStats puts it under
+ * `unreadable`) and never counts toward `last`, whichever read failed.
+ */
+export function selectStatsPrs({ wanted = [], last = 0, recent = [], readPr }) {
+  const out = [];
+  for (const number of new Set(wanted)) {
+    const r = readPr(number, { needLoop: false });
+    out.push(r.error ? { number, error: r.error } : r.pr);
+  }
+  let found = 0;
+  for (const number of recent) {
+    if (found >= last) break;
+    if (out.some((o) => o.number === number)) continue;
+    const r = readPr(number, { needLoop: true });
+    if (r.noLoop) continue;
+    if (r.error) {
+      out.push({ number, error: r.error });
+      continue;
+    }
+    out.push(r.pr);
+    found++;
+  }
+  return out;
+}
+
 /** n, median and max of a list of numbers (null for an empty list's median and max). */
 function spread(nums) {
   const s = [...nums].sort((a, b) => a - b);

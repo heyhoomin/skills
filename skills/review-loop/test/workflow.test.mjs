@@ -59,6 +59,8 @@ test("the reviewer has no write command; a trusted step posts its review", () =>
   const step = template.slice(template.indexOf("- name: Post the reviewer's review"));
   assert.match(step, /pr-review\.mjs" claude-post /);
   assert.match(step, /--execution-file/);
+  // A refused reply doesn't fail the post, but it shows on the run.
+  assert.match(step, /::warning::reply to comment/);
   // Before the guard, so a failed post still ends in a failed result.
   assert.ok(template.indexOf("- name: Post the reviewer's review") < template.indexOf("- name: Post a failed result"));
 });

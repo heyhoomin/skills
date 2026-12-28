@@ -95,6 +95,7 @@ import {
   ensureFooter,
   loopState,
   loopStats,
+  selectStatsPrs,
   rateLimitedRefusal,
   newWorkPlan,
   parseArgs,
@@ -264,20 +265,7 @@ const commands = {
   stats(slug, opts, config) {
     // Each PR's reads fail on their own: loopStats lists a PR that carries an
     // error under `unreadable` and keeps the others.
-    const prs = statsPrs(slug, opts).map(({ number, events, error }) => {
-      if (error) return { number, error };
-      try {
-        return {
-          number,
-          ...events,
-          reviewComments: getAll(`repos/${slug.owner}/${slug.repo}/pulls/${number}/comments`),
-          reactionsByTrigger: reactionsFor(slug, ...roundsFrom(events.issueComments)),
-        };
-      } catch (e) {
-        return { number, error: e.message };
-      }
-    });
-    return loopStats(prs, loopOpts(config));
+    return loopStats(statsPrs(slug, opts), loopOpts(config));
   },
 
   status(slug, opts) {
@@ -467,33 +455,33 @@ function statsPrs(slug, opts) {
     opts.prs === undefined ? [] : String(opts.prs).split(",").map((n) => wholeNumber(n.trim(), "--prs"));
   const last = opts.last === undefined ? 0 : wholeNumber(opts.last, "--last");
   if (wanted.length === 0 && last === 0) throw new Error("give --prs 3,6,7 and/or --last N");
-  const fetchOne = (number) => {
+  // Every read a PR's stats need, so a PR counts toward --last only once all
+  // of them succeeded (lib.selectStatsPrs). Events first: a PR with no loop
+  // needs nothing more.
+  const readPr = (number, { needLoop }) => {
     try {
-      return { number, events: fetchEvents(slug, number) };
+      const events = fetchEvents(slug, number);
+      const rounds = roundsFrom(events.issueComments);
+      if (needLoop && rounds.length === 0) return { noLoop: true };
+      return {
+        pr: {
+          number,
+          ...events,
+          reviewComments: getAll(`repos/${slug.owner}/${slug.repo}/pulls/${number}/comments`),
+          reactionsByTrigger: reactionsFor(slug, ...rounds),
+        },
+      };
     } catch (e) {
-      return { number, error: e.message };
+      return { error: e.message };
     }
   };
-  const out = [...new Set(wanted)].map(fetchOne);
-  if (last === 0) return out;
-  const recent = getJson(
-    `repos/${slug.owner}/${slug.repo}/pulls?state=all&sort=created&direction=desc&per_page=100`,
-  );
-  let found = 0;
-  for (const p of recent) {
-    if (found >= last) break;
-    if (out.some((o) => o.number === p.number)) continue;
-    const one = fetchOne(p.number);
-    // A PR that can't be read may or may not have a loop: list it, but don't count it toward N.
-    if (one.error) {
-      out.push(one);
-      continue;
-    }
-    if (roundsFrom(one.events.issueComments).length === 0) continue;
-    out.push(one);
-    found++;
-  }
-  return out;
+  const recent =
+    last === 0
+      ? []
+      : getJson(`repos/${slug.owner}/${slug.repo}/pulls?state=all&sort=created&direction=desc&per_page=100`).map(
+          (p) => p.number,
+        );
+  return selectStatsPrs({ wanted, last, recent, readPr });
 }
 
 function wholeNumber(value, flag) {
