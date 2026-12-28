@@ -1018,18 +1018,70 @@ const GIT_VALUED = [
 ];
 
 /**
+ * The helper's command line: `<cmd> --key value --flag ...`. A value can't
+ * start with "--"; a JSON payload starts with "{", so it can.
+ */
+export function parseArgs(argv) {
+  const [cmd, ...rest] = argv;
+  const opts = {};
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (!a.startsWith("--")) throw new Error(`unexpected argument "${a}"`);
+    const key = a.slice(2);
+    const next = rest[i + 1];
+    if (next === undefined || next.startsWith("--")) opts[key] = true;
+    else opts[key] = rest[++i];
+  }
+  return { cmd, opts };
+}
+
+// The CI reviewer passes its text inside the Bash command, and Claude Code's
+// permission check reads that command before the shell does. In dontAsk mode
+// a command it splits into parts that no allow rule covers is refused whole,
+// and some Claude Code versions split at a `|` even inside quotes. So the
+// reviewer sends its text as JSON with `|`, `&`, `;` and `'` written as
+// \u007c, \u0026, \u003b and \u0027 (reviewer-claude's SKILL.md, step 4):
+// the command has no operator characters and the single quotes around it hold,
+// and JSON.parse gives back the text unchanged.
+
+/** The JSON payload of --json, or of stdin (`readStdin`) without it. */
+function jsonPayload(opts, readStdin, what) {
+  if (opts.json === true || opts.json === "") throw new Error("--json needs the JSON as its value");
+  const raw = opts.json !== undefined ? String(opts.json) : readStdin();
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    throw new Error(`${what} isn't valid JSON (${e.message})`);
+  }
+}
+
+/** The review JSON claude-review posts, from --json or stdin; checkClaudeReview checks it. */
+export function claudeReviewFrom(opts, readStdin) {
+  return jsonPayload(opts, readStdin, "the review");
+}
+
+// The reviewer's claude-reply body: --body, or --json '{"body":"…"}' (escaped
+// as above). Never a file: it has no Write tool, and a --body-file would let it
+// post any file on the runner.
+export function claudeBodyFrom(opts) {
+  if (opts["body-file"] !== undefined) throw new Error("claude-reply takes --body, not --body-file");
+  if (opts.json !== undefined) {
+    if (opts.body !== undefined) throw new Error("give --body or --json, not both");
+    const payload = jsonPayload(opts, () => "", "--json");
+    if (typeof payload?.body !== "string" || payload.body === "")
+      throw new Error('--json needs {"body": "<text>"}');
+    return payload.body;
+  }
+  if (typeof opts.body !== "string" || opts.body === "") throw new Error("give --body");
+  return opts.body;
+}
+
+/**
  * Why `git <sub> ...args` is refused for the CI reviewer, or null when it may
  * run. Any argument that starts with "-" must be on the allow-list; anything
  * else (revisions, ranges, paths) may not start with "-", so it can't be read
  * as an option.
  */
-// The reviewer's claude-reply body: --body only. It has no Write tool, and a
-// --body-file would let it post any file on the runner.
-export function claudeBodyFrom(opts) {
-  if (opts["body-file"] !== undefined) throw new Error("claude-reply takes --body, not --body-file");
-  if (typeof opts.body !== "string" || opts.body === "") throw new Error("give --body");
-  return opts.body;
-}
 
 export function reviewerGitRefusal(sub, args) {
   if (!REVIEWER_GIT_SUBCOMMANDS.includes(sub)) {

@@ -46,7 +46,10 @@
 //   pr-review.mjs state | collect                       as above
 //   pr-review.mjs claude-review  --pr N --round R [--trigger ID] [--json T]   post its review (JSON
 //                                                      on stdin without --json); checked by checkClaudeReview
-//   pr-review.mjs claude-reply   --pr N --to ROOT_ID --body T   follow up in its own thread
+//   pr-review.mjs claude-reply   --pr N --to ROOT_ID (--body T | --json '{"body":T}')
+//                                                      follow up in its own thread
+//                          The reviewer writes `|`, `&`, `;` and `'` in its JSON as \u007c,
+//                          \u0026, \u003b and \u0027 (lib.mjs, before claudeReviewFrom).
 //   pr-review.mjs git <log|show|diff|merge-base|rev-parse> [args...]
 //                          read the PR's checkout under pr/ (git's own output, not JSON);
 //                          options are checked against lib.reviewerGitRefusal's allow-list
@@ -69,6 +72,7 @@ import {
   assertClaudeThread,
   reviewerGitRefusal,
   claudeBodyFrom,
+  claudeReviewFrom,
   buildThreads,
   checkClaudeReview,
   claudeFollowUpBody,
@@ -79,6 +83,7 @@ import {
   loopState,
   rateLimitedRefusal,
   newWorkPlan,
+  parseArgs,
   parseRound,
   reviewBodies,
   reviewerByName,
@@ -327,9 +332,11 @@ const commands = {
   },
 
   "claude-review"({ owner, repo }, opts) {
-    const raw = opts.json !== undefined ? String(opts.json) : readFileSync(0, "utf8");
     const trigger = triggerId(opts);
-    const review = checkClaudeReview(JSON.parse(raw), { round: parseRound(opts.round), trigger });
+    const review = checkClaudeReview(claudeReviewFrom(opts, () => readFileSync(0, "utf8")), {
+      round: parseRound(opts.round),
+      trigger,
+    });
     const r = sendJson("POST", `repos/${owner}/${repo}/pulls/${opts.pr}/reviews`, review);
     return { reviewId: r.id, url: r.html_url };
   },
@@ -408,20 +415,6 @@ function bodyFrom(opts) {
   if (opts["body-file"]) return readFileSync(opts["body-file"], "utf8");
   if (opts.body) return String(opts.body);
   throw new Error("give --body or --body-file");
-}
-
-function parseArgs(argv) {
-  const [cmd, ...rest] = argv;
-  const opts = {};
-  for (let i = 0; i < rest.length; i++) {
-    const a = rest[i];
-    if (!a.startsWith("--")) throw new Error(`unexpected argument "${a}"`);
-    const key = a.slice(2);
-    const next = rest[i + 1];
-    if (next === undefined || next.startsWith("--")) opts[key] = true;
-    else opts[key] = rest[++i];
-  }
-  return { cmd, opts };
 }
 
 /**

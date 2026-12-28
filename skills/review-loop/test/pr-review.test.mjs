@@ -40,6 +40,8 @@ import {
   reviewerForLogin,
   reviewerGitRefusal,
   claudeBodyFrom,
+  claudeReviewFrom,
+  parseArgs,
   reviewersFor,
   reviewersNamed,
   reviewersRefusal,
@@ -1454,4 +1456,110 @@ test("claude-reply takes --body only, never a file", () => {
   assert.throws(() => claudeBodyFrom({ "body-file": "/etc/hostname" }), /--body, not --body-file/);
   assert.throws(() => claudeBodyFrom({ body: "x", "body-file": ".git/config" }), /--body, not --body-file/);
   assert.throws(() => claudeBodyFrom({}), /give --body/);
+});
+
+// The reviewer's posting form (reviewer-claude's SKILL.md, step 4): JSON in one
+// single-quoted --json argument, with | & ; ' written as JSON \u escapes, so
+// Claude Code's permission check finds no operator in the command.
+const escapeForCommand = (value) =>
+  JSON.stringify(value).replace(/[|&;']/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+const TRICKY_BODIES = {
+  "a || in quoted code": "`connected === false || sip_invite_failure_status !== null` is never false.",
+  "a Markdown table row": "| case | before | after |\n|---|---|---|\n| empty | 0 | 1 |",
+  "a TS union type": 'type Status = "open" | "closed" | null;',
+  "&&, ; and an apostrophe": "it doesn't hold: `a && b; c`",
+};
+
+/** Runs `command` in sh against a stand-in helper that parses its input as pr-review.mjs does. */
+function throughShell(command, dir) {
+  return JSON.parse(execFileSync("sh", ["-c", command], { cwd: dir, encoding: "utf8" }));
+}
+
+function standInHelper(dir) {
+  const lib = join(dirname(fileURLToPath(import.meta.url)), "../scripts/lib.mjs");
+  const helper = join(dir, "pr-review.mjs");
+  writeFileSync(
+    helper,
+    `import { readFileSync } from "node:fs";
+import { checkClaudeReview, claudeBodyFrom, claudeReviewFrom, parseArgs } from ${JSON.stringify(lib)};
+const { cmd, opts } = parseArgs(process.argv.slice(2));
+const out = cmd === "claude-review"
+  ? checkClaudeReview(claudeReviewFrom(opts, () => readFileSync(0, "utf8")), {
+      round: Number(opts.round),
+      trigger: Number(opts.trigger),
+    })
+  : { body: claudeBodyFrom(opts) };
+process.stdout.write(JSON.stringify(out));
+`,
+  );
+  return `node ${helper}`;
+}
+
+test("claude-review: the documented --json form round-trips ||, tables and union types, with no operator in the command", () => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-review-"));
+  try {
+    const h = standInHelper(dir);
+    for (const [name, text] of Object.entries(TRICKY_BODIES)) {
+      const marker = renderMarker("pr-review-result", {
+        reviewer: "claude",
+        round: 1,
+        trigger: 7,
+        status: "done",
+        blocking: 1,
+        nits: 0,
+      });
+      const finding = renderMarker("pr-review-finding", { reviewer: "claude", severity: "blocking" });
+      const comment = `🔴 **claim**\n\n${text}\n\n${finding}`;
+      const review = {
+        commit_id: "abc",
+        event: "COMMENT",
+        body: `${text}\n\n${marker}`,
+        comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: comment }],
+      };
+      const json = escapeForCommand(review);
+      const command = `${h} claude-review --repo o/r --pr 5 --round 1 --trigger 7 --json '${json}'`;
+
+      assert.doesNotMatch(command, /[|&;\n]/, name);
+      assert.equal(command.split("'").length, 3, `${name}: the only quotes are the argument's own`);
+      const posted = throughShell(command, dir);
+      assert.ok(posted.body.startsWith(`${text}\n\n${marker}`), name);
+      assert.equal(posted.comments[0].body, ensureFooter(comment), name);
+
+      // The heredoc fallback, written the same way, posts the same review.
+      const heredoc = `${h} claude-review --repo o/r --pr 5 --round 1 --trigger 7 <<'REVIEW'\n${json}\nREVIEW\n`;
+      assert.deepEqual(throughShell(heredoc, dir), posted, name);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("claude-reply: --json '{\"body\":…}' round-trips the same escapes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-reply-"));
+  try {
+    const h = standInHelper(dir);
+    for (const [name, text] of Object.entries(TRICKY_BODIES)) {
+      const command = `${h} claude-reply --repo o/r --pr 5 --to 9 --json '${escapeForCommand({ body: text })}'`;
+      assert.doesNotMatch(command, /[|&;\n]/, name);
+      assert.equal(throughShell(command, dir).body, text, name);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("claudeBodyFrom and claudeReviewFrom: --json needs a value and valid JSON", () => {
+  assert.equal(claudeBodyFrom({ json: '{"body":"a \\u007c\\u007c b"}' }), "a || b");
+  assert.throws(() => claudeBodyFrom({ json: '{"body":"x"}', body: "y" }), /not both/);
+  assert.throws(() => claudeBodyFrom({ json: '{"text":"x"}' }), /\{"body": "<text>"\}/);
+  assert.throws(() => claudeBodyFrom({ json: true }), /needs the JSON/);
+  assert.throws(() => claudeBodyFrom({ json: "{'body':'x'}" }), /isn't valid JSON/);
+  assert.deepEqual(claudeReviewFrom({}, () => '{"event":"COMMENT"}'), { event: "COMMENT" });
+  assert.deepEqual(claudeReviewFrom({ json: '{"a":1}' }, () => assert.fail("stdin read with --json")), { a: 1 });
+  assert.throws(() => claudeReviewFrom({ json: "{" }, () => ""), /the review isn't valid JSON/);
+  assert.deepEqual(parseArgs(["claude-reply", "--pr", "5", "--json", '{"body":"x"}']), {
+    cmd: "claude-reply",
+    opts: { pr: "5", json: '{"body":"x"}' },
+  });
 });
