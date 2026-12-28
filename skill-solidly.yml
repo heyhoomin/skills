@@ -1,0 +1,19 @@
+# This repo uses its own packages: file-pr to open PRs, review-loop to review
+# them. Both are local packages (./skills/...), read from the working tree, so
+# every PR is reviewed by the loop and reviewer on the default branch: a PR
+# that changes them takes effect from the next PR on, never its own review.
+targets: [claude, codex]
+dependencies:
+  file-pr: ./skills/file-pr
+  review-loop: ./skills/review-loop
+enable:
+  - file-pr:file-pr
+  - review-loop:review-round
+  - { skill: review-loop:start-review, invocation: explicit }
+args:
+  file-pr:
+    after_open: review-loop:start-review
+  review-loop:
+    reviewers: [claude, codex, coderabbit]
+workflows:
+  review-loop:claude-review: .github/workflows/review-loop-claude-review.yml
