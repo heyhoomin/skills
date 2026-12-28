@@ -1,0 +1,11 @@
+name: review-find
+description: Find the real problems in a diff - Standards, Spec, Correctness and Security passes in fresh contexts, a refute pass, verified findings as JSON. Knows nothing about PRs; review-loop's reviewers and its self-review call it.
+parts:                # a building block: called by other skills, not meant for an agent's menu
+  find: .               # this folder is the skill
+params:               # the package's signature
+  code_review: { type: skill, default: "mattpocock/skills/skills/engineering/code-review#6634aff3416b6cd9cc6ac825ab68349096ff35eb" }
+dependencies: {}
+peers:
+  - { kind: agents-md-section, section: Code Review Rules }
+tools: {}
+capabilities: []

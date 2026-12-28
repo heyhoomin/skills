@@ -14,6 +14,7 @@ Agent skills for coding agents (Claude Code, Codex and others), packaged for [sk
 | [file-pr](skills/file-pr/) | `file-pr` | | Open a PR the way the repo expects (issue, body, Decisions section), then run the skill bound to `after_open` |
 | [review-loop](skills/review-loop/) | `start-review`, `review-round` | `review-address-or-punt` | A multi-reviewer PR review loop (Claude, Codex, CodeRabbit) driven round by round until it converges |
 | [reviewer-claude](skills/reviewer-claude/) | | `reviewer` | The Claude reviewer review-loop runs in CI |
+| [review-find](skills/review-find/) | | `find` | Finds and refutes the problems in a diff, for any caller: the CI reviewer, a self-review |
 | [gh-pr](skills/gh-pr/) | | | GitHub pull-request plumbing that other packages' scripts import (no skills) |
 
 Entry points are meant for an agent's menu; parts are building blocks other skills use. skill-solidly puts only what you enable on the menu, and parts only on explicit opt-in.
