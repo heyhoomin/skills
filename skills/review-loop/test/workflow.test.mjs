@@ -48,3 +48,16 @@ test("the reviewer gets git only through the helper's checked command", () => {
   assert.doesNotMatch(template, /Bash\(git /);
   assert.doesNotMatch(read("../reviewer-claude/SKILL.md"), /git -C pr/);
 });
+
+test("the reviewer runs in dontAsk mode, with edits and secret-bearing reads denied", () => {
+  // The action defaults to auto mode, where calls no allow rule covers can
+  // still run; dontAsk makes the allow-list a limit.
+  assert.match(template, /^\s+--permission-mode dontAsk$/m);
+  assert.match(template, /^\s+--disallowedTools "\$\{\{ steps\.args\.outputs\.denied \}\}"$/m);
+  const denied = template.match(/echo "denied=([^"]*)"/)[1].split(",");
+  for (const rule of ["Edit", "Write", "NotebookEdit", "Read(./.git/**)", "Read(./pr/.git/**)", "Read(//proc/**)"]) {
+    assert.ok(denied.includes(rule), `missing deny rule ${rule}`);
+  }
+  assert.doesNotMatch(template, /--permission-mode (auto|acceptEdits|bypassPermissions)/);
+  assert.doesNotMatch(template, /dangerously-skip-permissions/);
+});

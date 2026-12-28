@@ -232,6 +232,7 @@ jobs:
           allowed="Read,Glob,Grep,Agent"
           for cmd in git info state collect claude-review claude-reply; do allowed="$allowed,Bash($h $cmd:*)"; done
           echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
+          echo "denied=Edit,Write,NotebookEdit,Read(./.git/**),Read(./pr/.git/**),Read(//proc/**),Read(~/.claude/**)" >> "$GITHUB_OUTPUT"
 
       - name: Run the Claude reviewer
         id: review
@@ -273,9 +274,19 @@ jobs:
           # token's pull-requests: write, so the filing agent resolves them.
           # No gh api, no Edit or Write: the reviewer reports; the filing agent
           # changes code.
+          # dontAsk: the action's default is auto mode, where a call no allow
+          # rule covers isn't refused (edits in the working directory are
+          # approved outright, and other Bash goes to a classifier), so the
+          # allow-list would be advice, not a limit. dontAsk denies every call
+          # it doesn't pre-approve. The deny rules hold in every mode: no edits
+          # (an edited helper would run with the run's tokens), and no reads of
+          # the git configs (the action puts the App token in origin's URL),
+          # /proc (process environments) or ~/.claude.
           claude_args: |
             ${{ steps.args.outputs.extra }}
+            --permission-mode dontAsk
             --allowedTools "${{ steps.args.outputs.allowed }}"
+            --disallowedTools "${{ steps.args.outputs.denied }}"
 
       # Silent-green guard: the filing agent waits for a result marker, so a
       # run that ends without one must say so on the PR and fail red, not
