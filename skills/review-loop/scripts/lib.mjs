@@ -1389,17 +1389,44 @@ export function finalMessageFrom(logText) {
 }
 
 /**
+ * The fenced code blocks at the top level of a Markdown text, as CommonMark
+ * reads them: a fence opens with three or more backticks or tildes and an info
+ * string, and closes on a line of at least as many of the same character and
+ * nothing else. Fences inside an open block are its content, so a pr-review
+ * example quoted in a longer fence isn't a block. An unclosed fence runs to
+ * the end of the text.
+ */
+export function topLevelFences(text) {
+  const out = [];
+  let open = null;
+  for (const line of String(text).split("\n")) {
+    if (!open) {
+      const m = /^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)[^`]*$/.exec(line);
+      if (m) open = { char: m[1][0], len: m[1].length, info: m[2], lines: [] };
+      continue;
+    }
+    const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+    if (close && close[1][0] === open.char && close[1].length >= open.len) {
+      out.push({ info: open.info, body: open.lines.join("\n") });
+      open = null;
+    } else open.lines.push(line);
+  }
+  if (open) out.push({ info: open.info, body: open.lines.join("\n") });
+  return out;
+}
+
+/**
  * The review and replies in the reviewer's final message: the one fenced
  * `pr-review` block. checkClaudeReview and assertClaudeThread then check them,
  * as they did when the reviewer posted by itself.
  */
 export function claudePostFrom(message) {
-  const blocks = [...String(message).matchAll(/^(`{3,})pr-review[ \t]*\n([^]*?)\n\1[ \t]*$/gm)];
+  const blocks = topLevelFences(message).filter((f) => f.info === "pr-review");
   if (blocks.length === 0) throw new Error("the reviewer's final message has no ```pr-review block");
   if (blocks.length > 1) throw new Error(`the reviewer's final message has ${blocks.length} pr-review blocks; give one`);
   let payload;
   try {
-    payload = JSON.parse(blocks[0][2]);
+    payload = JSON.parse(blocks[0].body);
   } catch (e) {
     throw new Error(`the pr-review block isn't valid JSON (${e.message})`);
   }

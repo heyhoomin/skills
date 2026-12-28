@@ -1798,6 +1798,17 @@ test("claude-post: the final message needs exactly one valid pr-review block", (
   assert.throws(() => claudePostFrom(reviewMessage({ ...ok, replies: [{ to: 5, body: " " }] })), /reply 0 needs a "body"/);
 });
 
+test("claude-post: fences are read as Markdown reads them (a longer closer; an example quoted in an outer fence)", () => {
+  const ok = { review: { event: "COMMENT", body: "real" } };
+  const json = JSON.stringify(ok);
+  // A closing fence longer than the opening one still closes it.
+  assert.equal(claudePostFrom(`${fence}pr-review\n${json}\n\`\`\`\`\n`).review.body, "real");
+  // An example quoted inside a four-backtick fence is content, not the handoff.
+  const example = `\`\`\`\`markdown\n${fence}pr-review\n{"review": {"event": "COMMENT", "body": "example"}}\n${fence}\n\`\`\`\``;
+  assert.throws(() => claudePostFrom(`Here is the form:\n${example}\n`), /no ```pr-review block/);
+  assert.equal(claudePostFrom(`${example}\n\nMine:\n${fence}pr-review\n${json}\n${fence}`).review.body, "real");
+});
+
 test("finalMessageFrom: the last result entry, from a JSON array or JSON lines", () => {
   assert.equal(finalMessageFrom(executionLog("done")), "done");
   const lines = [{ type: "result", result: "first" }, { type: "assistant" }, { type: "result", result: "last" }]
