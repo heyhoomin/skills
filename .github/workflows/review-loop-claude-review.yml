@@ -227,8 +227,9 @@ jobs:
             extra="$extra --$name $value"
           done
           echo "extra=$extra" >> "$GITHUB_OUTPUT"
-          # Read-only tools, and GitHub only through the helper's read commands
-          # and its claude-* commands (see the comment on claude_args below).
+          # Read-only tools, and GitHub only through the helper's read commands.
+          # The reviewer posts nothing itself: the step after it posts the
+          # review from its final message (see "Post the reviewer's review").
           # git only through the helper's `git` command, never as raw
           # `git -C pr ...`: git log, show and diff take --output=<file>, which
           # would let a PR's commit message overwrite the trusted helper or
@@ -240,7 +241,7 @@ jobs:
           # versions (2.1.345, the action's at the time of writing, says Task),
           # and dontAsk refuses a tool the list doesn't name, so name both.
           allowed="Read,Glob,Grep,Agent,Task"
-          for cmd in git info state collect claude-review claude-reply; do allowed="$allowed,Bash($h $cmd:*)"; done
+          for cmd in git info state collect; do allowed="$allowed,Bash($h $cmd:*)"; done
           echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
           echo "denied=Edit,Write,NotebookEdit,Read(./.git/**),Read(./pr/.git/**),Read(//proc/**),Read(~/.claude/.credentials.json),Read(~/.claude.json)" >> "$GITHUB_OUTPUT"
 
@@ -273,11 +274,13 @@ jobs:
             `node ${{ env.HELPER }}/pr-review.mjs git <log|show|diff|merge-base|rev-parse> ...`
             (it runs in pr/ and refuses options that aren't read-only), and read its
             files under pr/. Never run anything from pr/.
+            You post nothing yourself: end your turn with the review in one
+            ```pr-review block, as the skill's step 4 says; the next step posts it.
           # Read-only tools, git only through pr-review.mjs's checked `git`
-          # command, and GitHub only through its read commands and its claude-* commands, which post COMMENT reviews and
-          # reply only in Claude's own threads (lib.mjs checkClaudeReview,
-          # assertClaudeThread). Resolving a thread needs more than this
-          # token's pull-requests: write, so the filing agent resolves them.
+          # command, and GitHub only through its read commands. The model has
+          # no write command: it ends its turn with a ```pr-review block, and
+          # the next step posts it. Passing the review inside a Bash command
+          # failed whenever an escape went wrong (dontAsk refused the command).
           # No gh api, no Edit or Write: the reviewer reports; the filing agent
           # changes code.
           # dontAsk: the action's default is auto mode, where a call no allow
@@ -294,6 +297,26 @@ jobs:
             --permission-mode dontAsk
             --allowedTools "${{ steps.args.outputs.allowed }}"
             --disallowedTools "${{ steps.args.outputs.denied }}"
+
+      # The reviewer's final message holds its review and thread replies in a
+      # ```pr-review block. This trusted step posts them, with the checks the
+      # helper applies (lib.mjs checkClaudeReview: a COMMENT review with this
+      # round's result marker; assertClaudeThread: replies only in Claude's own
+      # threads). Resolving a thread needs more than this token's
+      # pull-requests: write, so the filing agent resolves them. If the block
+      # is missing or invalid this step fails, and the guard below posts the
+      # failed result.
+      - name: Post the reviewer's review
+        if: always() && steps.trigger.outputs.round != '' && steps.review.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          ROUND: ${{ steps.trigger.outputs.round }}
+          TRIGGER: ${{ steps.trigger.outputs.id }}
+          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
+        run: |
+          node "$HELPER/pr-review.mjs" claude-post --repo "$GITHUB_REPOSITORY" --pr "$PR" --round "$ROUND" \
+            ${TRIGGER:+--trigger "$TRIGGER"} --execution-file "${EXECUTION_FILE:-$RUNNER_TEMP/claude-execution-output.json}"
 
       # Silent-green guard: the filing agent waits for a result marker, so a
       # run that ends without one must say so on the PR and fail red, not

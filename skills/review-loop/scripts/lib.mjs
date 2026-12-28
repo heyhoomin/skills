@@ -1311,7 +1311,9 @@ export function parseArgs(argv) {
   return { cmd, opts };
 }
 
-// The CI reviewer passes its text inside the Bash command, and Claude Code's
+// claude-review and claude-reply, for posting by hand. (The CI reviewer used
+// to post with them, passing its text inside the Bash command; it now ends its
+// turn with a pr-review block instead: see claudePostFrom.) Claude Code's
 // permission check reads that command before the shell does. In dontAsk mode
 // a command it splits into parts that no allow rule covers is refused whole,
 // and some Claude Code versions split at a `|` even inside quotes. So the
@@ -1350,6 +1352,93 @@ export function claudeBodyFrom(opts) {
   }
   if (typeof opts.body !== "string" || opts.body === "") throw new Error("give --body");
   return opts.body;
+}
+
+// The CI reviewer doesn't post by itself: it ends its turn with one fenced
+// `pr-review` block, and the workflow's next step (pr-review.mjs claude-post)
+// reads it from claude-code-action's execution log and posts it. No shell
+// command carries the text, so nothing has to be escaped, and the model holds
+// no write command at all. The block:
+//
+//   ```pr-review
+//   { "review": { …the review JSON… },
+//     "replies": [ { "to": <rootCommentId>, "body": "…" } ] }
+//   ```
+
+/** The reviewer's final message: the last `result` entry of an execution log (a JSON array or JSON lines). */
+export function finalMessageFrom(logText) {
+  let entries;
+  try {
+    const parsed = JSON.parse(logText);
+    entries = Array.isArray(parsed) ? parsed : [parsed];
+  } catch {
+    entries = String(logText)
+      .split("\n")
+      .filter((l) => l.trim())
+      .flatMap((l) => {
+        try {
+          return [JSON.parse(l)];
+        } catch {
+          return [];
+        }
+      });
+  }
+  const result = entries.filter((e) => e?.type === "result" && typeof e.result === "string").at(-1);
+  if (!result) throw new Error("the execution log has no final result message");
+  return result.result;
+}
+
+/**
+ * The fenced code blocks at the top level of a Markdown text, as CommonMark
+ * reads them: a fence opens with three or more backticks or tildes and an info
+ * string, and closes on a line of at least as many of the same character and
+ * nothing else. Fences inside an open block are its content, so a pr-review
+ * example quoted in a longer fence isn't a block. An unclosed fence runs to
+ * the end of the text.
+ */
+export function topLevelFences(text) {
+  const out = [];
+  let open = null;
+  for (const line of String(text).split("\n")) {
+    if (!open) {
+      const m = /^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)[^`]*$/.exec(line);
+      if (m) open = { char: m[1][0], len: m[1].length, info: m[2], lines: [] };
+      continue;
+    }
+    const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+    if (close && close[1][0] === open.char && close[1].length >= open.len) {
+      out.push({ info: open.info, body: open.lines.join("\n") });
+      open = null;
+    } else open.lines.push(line);
+  }
+  if (open) out.push({ info: open.info, body: open.lines.join("\n") });
+  return out;
+}
+
+/**
+ * The review and replies in the reviewer's final message: the one fenced
+ * `pr-review` block. checkClaudeReview and assertClaudeThread then check them,
+ * as they did when the reviewer posted by itself.
+ */
+export function claudePostFrom(message) {
+  const blocks = topLevelFences(message).filter((f) => f.info === "pr-review");
+  if (blocks.length === 0) throw new Error("the reviewer's final message has no ```pr-review block");
+  if (blocks.length > 1) throw new Error(`the reviewer's final message has ${blocks.length} pr-review blocks; give one`);
+  let payload;
+  try {
+    payload = JSON.parse(blocks[0].body);
+  } catch (e) {
+    throw new Error(`the pr-review block isn't valid JSON (${e.message})`);
+  }
+  if (!payload || typeof payload !== "object" || !payload.review || typeof payload.review !== "object")
+    throw new Error('the pr-review block needs { "review": { … } }');
+  const replies = payload.replies ?? [];
+  if (!Array.isArray(replies)) throw new Error("replies must be an array");
+  replies.forEach((r, i) => {
+    if (!Number.isInteger(r?.to) || r.to <= 0) throw new Error(`reply ${i} needs "to": a comment id`);
+    if (typeof r.body !== "string" || r.body.trim() === "") throw new Error(`reply ${i} needs a "body"`);
+  });
+  return { review: payload.review, replies };
 }
 
 /**
