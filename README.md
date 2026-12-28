@@ -39,6 +39,10 @@ args:
 
 Then run `skill-solidly sync` and commit the result. See each package's README for its parameters and setup.
 
+## This repo's own PRs
+
+This repo uses its own `file-pr` and `review-loop` as local packages (root [`skill-solidly.yml`](skill-solidly.yml)), so its PRs go through the same review loop as a consumer's. The Claude reviewer job runs from the default branch, so a PR that changes the loop or the reviewer is reviewed by the version already merged; its change applies from the next PR on. To review such a PR with its own changes, run the job by hand after merge, or on a branch with `workflow_dispatch`.
+
 ## Tests
 
 ```sh
