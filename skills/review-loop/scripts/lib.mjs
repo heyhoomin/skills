@@ -833,8 +833,8 @@ export const PUNT_CATEGORIES = [
   "deferred",
 ];
 
-/** The filing agent's reply to an addressed finding: "Fixed in <sha>: <how>" (review-round step 7). */
-export const ADDRESSED_REPLY = /^\**\s*Fixed\b/i;
+/** A reply to an addressed finding: "Fixed in <sha>: <how>" (review-round step 7), bold or not. */
+export const ADDRESSED_REPLY = /^\**\s*Fixed\s+in\b/i;
 
 /**
  * The punt category a reply names, or null. Replies carry no marker, so this
@@ -854,14 +854,27 @@ export function puntCategoryOf(text) {
   return best?.c ?? null;
 }
 
-/** The round `time` falls in: the one whose first trigger is the latest before it, or null. */
-function roundAt(rounds, time) {
+/**
+ * When each round started: its earliest trigger comment, re-triggers included.
+ * roundsFrom keeps only each reviewer's latest trigger (right for its status),
+ * so a re-trigger would move the round's start past findings already posted.
+ */
+function roundStartsFrom(issueComments) {
+  const starts = new Map();
+  for (const c of issueComments) {
+    const m = parseMarker(c.body, "pr-review-trigger");
+    if (!m || !Number.isInteger(m.round) || !m.reviewer) continue;
+    const prev = starts.get(m.round);
+    if (!prev || isAfter(prev, c.created_at)) starts.set(m.round, c.created_at);
+  }
+  return starts;
+}
+
+/** The round `time` falls in: the one whose start (roundStartsFrom) is the latest before it, or null. */
+function roundAt(starts, time) {
   let found = null;
-  for (const r of rounds) {
-    const start = Object.values(r.triggers)
-      .map((t) => t.createdAt)
-      .sort()[0];
-    if (isAfter(time, start) && (!found || isAfter(start, found.start))) found = { round: r.round, start };
+  for (const [round, start] of starts) {
+    if (isAfter(time, start) && (!found || isAfter(start, found.start))) found = { round, start };
   }
   return found?.round ?? null;
 }
@@ -869,14 +882,16 @@ function roundAt(rounds, time) {
 /**
  * One PR's loop, as plain facts: its rounds, final state, each reviewer's
  * result per round (with minutes from trigger to result), and every finding a
- * reviewer opened during the loop, with its label and what the filing agent
- * replied. `pr` holds the PR's GitHub lists: issueComments, reviews,
+ * reviewer opened during the loop, with its label and how its thread was
+ * answered. Replies are unattributed: anyone but a reviewer counts, because the
+ * filing agent posts under the developer's account and carries no marker. `pr` holds the PR's GitHub lists: issueComments, reviews,
  * prReactions, reviewComments (GET /pulls/{n}/comments) and reactionsByTrigger
  * ({ [triggerCommentId]: reactions }).
  */
 export function prLoopStats(pr, { now = new Date(), roundCap, deferNitsFrom } = {}) {
   const { issueComments = [], reviews = [], prReactions = [], reviewComments = [] } = pr;
   const rounds = roundsFrom(issueComments);
+  const starts = roundStartsFrom(issueComments);
   const state = loopState(issueComments, { roundCap, deferNitsFrom });
   const events = { issueComments, reviews, prReactions };
 
@@ -898,7 +913,7 @@ export function prLoopStats(pr, { now = new Date(), roundCap, deferNitsFrom } = 
   const findings = [];
   for (const t of buildThreads(reviewComments, [])) {
     const root = raw.get(t.rootCommentId);
-    const round = roundAt(rounds, root.created_at);
+    const round = roundAt(starts, root.created_at);
     if (round === null) continue;
     const replies = t.comments.slice(1).filter((c) => !reviewerForComment(raw.get(c.id)));
     const addressed = replies.some((c) => ADDRESSED_REPLY.test(c.body));
@@ -913,7 +928,7 @@ export function prLoopStats(pr, { now = new Date(), roundCap, deferNitsFrom } = 
   }
   for (const r of reviews) {
     const reviewer = reviewerForComment(r);
-    const round = roundAt(rounds, r.submitted_at);
+    const round = roundAt(starts, r.submitted_at);
     if (!reviewer?.reviewBodyFindings || round === null) continue;
     for (const [label, n] of Object.entries(reviewer.reviewBodyFindings(r.body)))
       for (let i = 0; i < n; i++)
@@ -942,10 +957,22 @@ export function prLoopStats(pr, { now = new Date(), roundCap, deferNitsFrom } = 
  * Totals across PRs, from each PR's events (see prLoopStats): how loops ended
  * and how many rounds the converged ones took, and per reviewer its results,
  * minutes to a result, and findings by the reviewer's own label, by round and
- * by what the filing agent replied.
+ * by how their threads were answered (unattributed: see prLoopStats).
+ *
+ * A PR whose events can't be read (a comment can carry a trigger marker for a
+ * reviewer the registry doesn't know) is listed with its error and left out of
+ * the totals, so one PR can't sink the report for the others.
  */
 export function loopStats(prs, opts = {}) {
-  const perPr = prs.map((pr) => prLoopStats(pr, opts));
+  const errors = [];
+  const perPr = prs.flatMap((pr) => {
+    try {
+      return [prLoopStats(pr, opts)];
+    } catch (e) {
+      errors.push({ pr: pr.number, error: e.message });
+      return [];
+    }
+  });
   const tally = (obj, key) => (obj[key] = (obj[key] ?? 0) + 1);
   const reviewers = {};
   const entry = (name) =>
@@ -1012,6 +1039,7 @@ export function loopStats(prs, opts = {}) {
       ),
       findings: p.findings.length,
     })),
+    unreadable: errors,
   };
 }
 

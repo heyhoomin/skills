@@ -1701,3 +1701,51 @@ test("prLoopStats: a reply that isn't a fix and names no category is counted as 
   ]);
   assert.deepEqual(loopStats([pr], { now: new Date(at(20)) }).reviewers.codex.puntCategories, { "none named": 1 });
 });
+
+test("prLoopStats: a re-trigger doesn't move the round's start past findings already posted", () => {
+  // Codex triggered at minute 0, finds at minute 5, is re-triggered at minute 10.
+  const first = trigger("codex", 1, 0);
+  const again = trigger("codex", 1, 10);
+  const root = statsInline("chatgpt-codex-connector[bot]", "**![P2 Badge](x)  bug**", 5);
+  const pr = { number: 1, issueComments: [first, again], reviews: [], reviewComments: [root] };
+  assert.deepEqual(
+    prLoopStats(pr, { now: new Date(at(20)) }).findings.map((f) => [f.reviewer, f.round]),
+    [["codex", 1]],
+  );
+  // In round 2 the same sequence must stay in round 2, not slide back to round 1.
+  const r2 = [trigger("codex", 2, 100), trigger("codex", 2, 110)];
+  const late = statsInline("chatgpt-codex-connector[bot]", "**![P2 Badge](x)  bug**", 105);
+  const pr2 = { number: 2, issueComments: [first, ...r2], reviews: [], reviewComments: [late] };
+  assert.deepEqual(
+    prLoopStats(pr2, { now: new Date(at(120)) }).findings.map((f) => f.round),
+    [2],
+  );
+});
+
+test("prLoopStats: only a reply starting \"Fixed in\" counts as addressed", () => {
+  const t = trigger("codex", 1, 0);
+  const root = statsInline("chatgpt-codex-connector[bot]", "**![P2 Badge](x)  nit**", 5);
+  const outcome = (text) =>
+    prLoopStats(
+      { number: 1, issueComments: [t], reviews: [], reviewComments: [root, statsReplyTo(root, "dev-human", text, 9)] },
+      { now: new Date(at(20)) },
+    ).findings[0];
+  assert.equal(outcome("Fixed in abc1234: guarded it.").outcome, "addressed");
+  assert.equal(outcome("**Fixed in abc1234**: guarded it.").outcome, "addressed");
+  const fixedPoint = outcome("Fixed-point arithmetic is intentional; punt / by-design.");
+  assert.deepEqual([fixedPoint.outcome, fixedPoint.category], ["replied, not fixed", "by-design"]);
+});
+
+test("loopStats: a PR it can't read is listed as unreadable, and the others still count", () => {
+  const good = { number: 1, issueComments: [trigger("codex", 1, 0)], reviews: [] };
+  const bad = {
+    number: 2,
+    issueComments: [comment("someone", '<!-- pr-review-trigger {"reviewer":"nobody","round":1} -->', 0)],
+    reviews: [],
+  };
+  const s = loopStats([good, bad], { now: new Date(at(5)) });
+  assert.deepEqual(s.prs.map((p) => p.pr), [1]);
+  assert.equal(s.unreadable.length, 1);
+  assert.equal(s.unreadable[0].pr, 2);
+  assert.match(s.unreadable[0].error, /unknown reviewer "nobody"/);
+});
