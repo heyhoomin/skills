@@ -1520,7 +1520,7 @@ test("claude-review: the documented --json form round-trips ||, tables and union
       const json = escapeForCommand(review);
       const command = `${h} claude-review --repo o/r --pr 5 --round 1 --trigger 7 --json '${json}'`;
 
-      assert.doesNotMatch(command, /[|&;]/, name);
+      assert.doesNotMatch(command, /[|&;\n]/, name);
       assert.equal(command.split("'").length, 3, `${name}: the only quotes are the argument's own`);
       const posted = throughShell(command, dir);
       assert.ok(posted.body.startsWith(`${text}\n\n${marker}`), name);
@@ -1541,7 +1541,7 @@ test("claude-reply: --json '{\"body\":…}' round-trips the same escapes", () =>
     const h = standInHelper(dir);
     for (const [name, text] of Object.entries(TRICKY_BODIES)) {
       const command = `${h} claude-reply --repo o/r --pr 5 --to 9 --json '${escapeForCommand({ body: text })}'`;
-      assert.doesNotMatch(command, /[|&;]/, name);
+      assert.doesNotMatch(command, /[|&;\n]/, name);
       assert.equal(throughShell(command, dir).body, text, name);
     }
   } finally {

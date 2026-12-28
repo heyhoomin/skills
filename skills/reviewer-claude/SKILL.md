@@ -107,7 +107,7 @@ The JSON is part of the Bash command, and the permission check reads that comman
 | `;` | `\u003b` |
 | `'` | `\u0027` |
 
-JSON reads them back as the same characters, so the posted review is exactly the text you meant: `x === false \u007c\u007c y !== null` posts as `x === false || y !== null`, and `doesn\u0027t` as `doesn't`. A `'` written as itself would also end the single-quoted argument. Line breaks inside a string are `\n`, as JSON requires. Write the same JSON in a `claude-reply`'s `--json` (step 2). If a post is refused anyway, look for one of the four characters you left unescaped before trying another form.
+JSON reads them back as the same characters, so the posted review is exactly the text you meant: `x === false \u007c\u007c y !== null` posts as `x === false || y !== null`, and `doesn\u0027t` as `doesn't`. A `'` written as itself would also end the single-quoted argument. Line breaks inside a string are `\n`, as JSON requires. Write the whole command on one line, the JSON included: the JSON below is laid out over several lines only to be read, and a line break is one more place a stricter check could split the command. Write the same JSON in a `claude-reply`'s `--json` (step 2). If a post is refused anyway, look for one of the four characters you left unescaped before trying another form.
 
 The JSON:
 
