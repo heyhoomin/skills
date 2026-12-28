@@ -67,7 +67,7 @@ It prints JSON (`lib.loopStats`):
 - `loops`: how many PRs, their final state (the last round's summary state: `converged`, `capped`, `needs-developer`, `continue`; or `in progress` with no summary yet, `not started` with no trigger), and `roundsToConverge` (n, median, max) over the converged ones.
 - `reviewers.<name>`: rounds `triggered`; `results`, its state in each round as `status` reads it (`done`, `timeout`, `rate-limited`, `failed`, `skipped`, or `pending`/`started` for a round still running); `minutesToDone` from trigger to result, beside its `timeoutMinutes`; `findings`, `roundsWithFindings`, `byLabel` and `byRound`; `threadReplies`, how its threads were answered by anyone but a reviewer (`addressed`: a reply starting "Fixed in"; `replied, not fixed`; `no reply`); and `puntCategories` for the replied-not-fixed ones.
 - `prs`: each PR's rounds, final state, per-round results and finding count.
-- `unreadable`: PRs whose events couldn't be read, each with its error (for example a trigger marker naming an unknown reviewer). They're left out of the totals, so one bad PR doesn't sink the report.
+- `unreadable`: PRs whose events couldn't be fetched or read, each with its error (for example a failed GitHub read, or a trigger marker naming an unknown reviewer). With `--last`, an unreadable PR is listed but doesn't count toward N. They're left out of the totals, so one bad PR doesn't sink the report.
 
 What the numbers can't tell you:
 

@@ -1749,3 +1749,11 @@ test("loopStats: a PR it can't read is listed as unreadable, and the others stil
   assert.equal(s.unreadable[0].pr, 2);
   assert.match(s.unreadable[0].error, /unknown reviewer "nobody"/);
 });
+
+test("loopStats: a PR whose fetch failed arrives with its error and is listed as unreadable", () => {
+  const good = { number: 1, issueComments: [trigger("codex", 1, 0)], reviews: [] };
+  const s = loopStats([good, { number: 3, error: "HTTP 502" }], { now: new Date(at(5)) });
+  assert.deepEqual(s.prs.map((p) => p.pr), [1]);
+  assert.deepEqual(s.unreadable, [{ pr: 3, error: "HTTP 502" }]);
+  assert.equal(s.loops.prs, 1);
+});

@@ -255,12 +255,21 @@ const commands = {
   },
 
   stats(slug, opts, config) {
-    const prs = statsPrs(slug, opts).map(({ number, events }) => ({
-      number,
-      ...events,
-      reviewComments: getAll(`repos/${slug.owner}/${slug.repo}/pulls/${number}/comments`),
-      reactionsByTrigger: reactionsFor(slug, ...roundsFrom(events.issueComments)),
-    }));
+    // Each PR's reads fail on their own: loopStats lists a PR that carries an
+    // error under `unreadable` and keeps the others.
+    const prs = statsPrs(slug, opts).map(({ number, events, error }) => {
+      if (error) return { number, error };
+      try {
+        return {
+          number,
+          ...events,
+          reviewComments: getAll(`repos/${slug.owner}/${slug.repo}/pulls/${number}/comments`),
+          reactionsByTrigger: reactionsFor(slug, ...roundsFrom(events.issueComments)),
+        };
+      } catch (e) {
+        return { number, error: e.message };
+      }
+    });
     return loopStats(prs, loopOpts(config));
   },
 
@@ -424,7 +433,14 @@ function statsPrs(slug, opts) {
     opts.prs === undefined ? [] : String(opts.prs).split(",").map((n) => wholeNumber(n.trim(), "--prs"));
   const last = opts.last === undefined ? 0 : wholeNumber(opts.last, "--last");
   if (wanted.length === 0 && last === 0) throw new Error("give --prs 3,6,7 and/or --last N");
-  const out = [...new Set(wanted)].map((number) => ({ number, events: fetchEvents(slug, number) }));
+  const fetchOne = (number) => {
+    try {
+      return { number, events: fetchEvents(slug, number) };
+    } catch (e) {
+      return { number, error: e.message };
+    }
+  };
+  const out = [...new Set(wanted)].map(fetchOne);
   if (last === 0) return out;
   const recent = getJson(
     `repos/${slug.owner}/${slug.repo}/pulls?state=all&sort=created&direction=desc&per_page=100`,
@@ -433,9 +449,14 @@ function statsPrs(slug, opts) {
   for (const p of recent) {
     if (found >= last) break;
     if (out.some((o) => o.number === p.number)) continue;
-    const events = fetchEvents(slug, p.number);
-    if (roundsFrom(events.issueComments).length === 0) continue;
-    out.push({ number: p.number, events });
+    const one = fetchOne(p.number);
+    // A PR that can't be read may or may not have a loop: list it, but don't count it toward N.
+    if (one.error) {
+      out.push(one);
+      continue;
+    }
+    if (roundsFrom(one.events.issueComments).length === 0) continue;
+    out.push(one);
     found++;
   }
   return out;

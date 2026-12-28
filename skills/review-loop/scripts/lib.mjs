@@ -959,13 +959,18 @@ export function prLoopStats(pr, { now = new Date(), roundCap, deferNitsFrom } = 
  * minutes to a result, and findings by the reviewer's own label, by round and
  * by how their threads were answered (unattributed: see prLoopStats).
  *
- * A PR whose events can't be read (a comment can carry a trigger marker for a
- * reviewer the registry doesn't know) is listed with its error and left out of
- * the totals, so one PR can't sink the report for the others.
+ * A PR whose events can't be fetched (it arrives as `{ number, error }`) or
+ * read (a comment can carry a trigger marker for a reviewer the registry
+ * doesn't know) is listed with its error and left out of the totals, so one PR
+ * can't sink the report for the others.
  */
 export function loopStats(prs, opts = {}) {
   const errors = [];
   const perPr = prs.flatMap((pr) => {
+    if (pr.error) {
+      errors.push({ pr: pr.number, error: pr.error });
+      return [];
+    }
     try {
       return [prLoopStats(pr, opts)];
     } catch (e) {
