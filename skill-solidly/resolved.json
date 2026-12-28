@@ -9,7 +9,7 @@
       ],
       "requestedBy": [
         "file-pr.pr_body (default)",
-        "reviewer-claude.code_review (default)"
+        "review-find.code_review (default)"
       ]
     },
     "michael-denyer/pstack-claude": {
@@ -48,7 +48,7 @@
       "registryVersion": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
       "requestedBy": [
         "file-pr.pr_body (default)",
-        "reviewer-claude.code_review (default)"
+        "review-find.code_review (default)"
       ]
     },
     "gh-pr": {
@@ -75,6 +75,14 @@
       "registryVersion": "ef14a979d2c0769e98d11ec2d45ac0a41ceaea6c",
       "requestedBy": [
         "review-loop.triage_reference (default)"
+      ]
+    },
+    "review-find": {
+      "local": true,
+      "path": "skills/review-find",
+      "manifest": "local package",
+      "requestedBy": [
+        "reviewer-claude.finder (default)"
       ]
     }
   },
@@ -117,11 +125,16 @@
     "mattpocock-skills": {},
     "gh-pr": {},
     "reviewer-claude": {
+      "finder": {
+        "skill": "skills/review-find"
+      }
+    },
+    "pstack-claude": {},
+    "review-find": {
       "code_review": {
         "skill": "skill-solidly/packages/mattpocock-skills/skills/engineering/code-review"
       }
-    },
-    "pstack-claude": {}
+    }
   },
   "sources": {
     "file-pr": {
@@ -148,9 +161,12 @@
     "mattpocock-skills": {},
     "gh-pr": {},
     "reviewer-claude": {
-      "code_review": "default"
+      "finder": "default"
     },
-    "pstack-claude": {}
+    "pstack-claude": {},
+    "review-find": {
+      "code_review": "default"
+    }
   },
   "context": {},
   "workflows": {

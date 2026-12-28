@@ -25,7 +25,8 @@ test("every placeholder is one skill-solidly knows, naming this repo's packages"
   const placeholders = [...template.matchAll(/\{\{skill-solidly ([^{}]*)\}\}/g)].map((m) => m[1].trim());
   assert.deepEqual(placeholders.sort(), [
     "binding review-loop claude_reviewer",
-    "binding? reviewer-claude code_review",
+    "binding? review-find code_review",
+    "binding? reviewer-claude finder",
     "checkouts",
     "path review-loop",
   ]);

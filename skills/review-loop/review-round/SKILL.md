@@ -39,7 +39,7 @@ Every reviewer is triggered the same way, by an @-mention comment the filing age
 | **Done when** | its reply says "Review finished", it posts a review of the triggered head with a body, or its summary comment leaves "review in progress" and names the triggered head as the commit it covered. A rate-limit notice (reply or summary) is `rate-limited`, never done (step 1) | it posts its `pr-review-result` marker for the round | it posts a review or a comment, reacts 👍 (no findings), or its "Codex Review Summary" comment leaves "🔄 Running" |
 | **Timeout** | 40 min | 45 min | 30 min |
 | **Closes a fixed thread** | itself: its chat reply to your "Fixed in" checks the fix and resolves the thread, also in rounds it doesn't review | the filing agent, when Claude's next review lists it under "Fixed" (its token can't resolve threads) | the filing agent, when Codex's next round doesn't raise it again |
-| **Reads rules from** | `AGENTS.md` files, `.coderabbit.yaml` | the `## Code Review Rules` in `AGENTS.md`, through the skill bound to its `code_review` | the `## Code Review Rules` in `AGENTS.md` |
+| **Reads rules from** | `AGENTS.md` files, `.coderabbit.yaml` | the `## Code Review Rules` in `AGENTS.md`, through its finder (review-find) and the skill bound to the finder's `code_review` | the `## Code Review Rules` in `AGENTS.md` |
 
 ### Fixes and new work: the count
 
