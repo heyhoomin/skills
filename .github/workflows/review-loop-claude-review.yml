@@ -230,7 +230,11 @@ jobs:
           # pr/.git/config. The helper checks every option against an
           # allow-list (lib.mjs reviewerGitRefusal).
           h="node $HELPER/pr-review.mjs"
-          allowed="Read,Glob,Grep,Agent"
+          # Subagents: the reviewer's finder passes and refute pass each run in
+          # one. Claude Code has named that tool "Task" and "Agent" in different
+          # versions (2.1.345, the action's at the time of writing, says Task),
+          # and dontAsk refuses a tool the list doesn't name, so name both.
+          allowed="Read,Glob,Grep,Agent,Task"
           for cmd in git info state collect claude-review claude-reply; do allowed="$allowed,Bash($h $cmd:*)"; done
           echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
           echo "denied=Edit,Write,NotebookEdit,Read(./.git/**),Read(./pr/.git/**),Read(//proc/**),Read(~/.claude/.credentials.json),Read(~/.claude.json)" >> "$GITHUB_OUTPUT"
